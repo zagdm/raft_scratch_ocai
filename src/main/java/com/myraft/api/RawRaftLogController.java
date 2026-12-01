@@ -1,73 +1,61 @@
 package com.myraft.api;
 
 import com.myraft.api.dto.ApiErrorResponse;
-import com.myraft.api.dto.AppendRequest;
-import com.myraft.api.dto.AppendResponse;
-import com.myraft.api.dto.KvReadResponse;
-import com.myraft.api.dto.LogEntryResponse;
-import com.myraft.raft.ApplyTimeoutException;
+import com.myraft.api.dto.RawLogAppendResponse;
+import com.myraft.api.dto.RawLogEntryResponse;
 import com.myraft.config.RaftProperties;
+import com.myraft.raft.ApplyTimeoutException;
+import com.myraft.raft.fsm.Command;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.RaftState.RaftStateSnapshot;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
 /**
- * Внутренний клиентский API: запись/чтение лога и чтение KV.
- * MDC выставляется из одного согласованного снапшота на каждый HTTP-запрос.
+ * Внешний API самого Raft: запись и чтение сырых payload-ов реплицируемого лога.
+ * Ничего не знает о конкретной state machine и о типе её результата.
  */
 @RestController
 @RequestMapping("/raft")
-public class RaftClientController {
-    private final RaftClientService clientService;
+public class RawRaftLogController {
+    private final RawRaftLogService rawLogService;
     private final RaftState raftState;
     private final RaftProperties raftProperties;
 
-    public RaftClientController(RaftClientService clientService, RaftState raftState,
+    public RawRaftLogController(RawRaftLogService rawLogService, RaftState raftState,
                                 RaftProperties raftProperties) {
-        this.clientService = clientService;
+        this.rawLogService = rawLogService;
         this.raftState = raftState;
         this.raftProperties = raftProperties;
     }
 
     @PostMapping("/log")
-    public ResponseEntity<AppendResponse> append(@RequestBody AppendRequest request) {
+    public ResponseEntity<RawLogAppendResponse> append(@RequestBody Command command) {
         RaftStateSnapshot snapshot = raftState.snapshot();
         updateMdc(snapshot);
         try {
-            return ResponseEntity.ok(clientService.append(request.getKey(), request.getValue()));
+            return ResponseEntity.ok(rawLogService.append(command));
         } finally {
             clearMdc();
         }
     }
 
     @GetMapping("/log")
-    public ResponseEntity<List<LogEntryResponse>> readLog() {
+    public ResponseEntity<List<RawLogEntryResponse>> readLog() {
         RaftStateSnapshot snapshot = raftState.snapshot();
         updateMdc(snapshot);
         try {
-            return ResponseEntity.ok(clientService.readLog());
-        } finally {
-            clearMdc();
-        }
-    }
-
-    @GetMapping("/kv")
-    public ResponseEntity<KvReadResponse> readKv(@RequestParam String key) {
-        RaftStateSnapshot snapshot = raftState.snapshot();
-        updateMdc(snapshot);
-        try {
-            return ResponseEntity.ok(clientService.readKv(key));
+            return ResponseEntity.ok(rawLogService.readLog());
         } finally {
             clearMdc();
         }
@@ -83,8 +71,8 @@ public class RaftClientController {
         return errorResponse(HttpStatus.GATEWAY_TIMEOUT, e.getMessage(), null);
     }
 
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<ApiErrorResponse> badRequest(IllegalArgumentException e) {
+    @ExceptionHandler({IllegalArgumentException.class, HttpMessageNotReadableException.class})
+    public ResponseEntity<ApiErrorResponse> badRequest(Exception e) {
         return errorResponse(HttpStatus.BAD_REQUEST, e.getMessage(), null);
     }
 

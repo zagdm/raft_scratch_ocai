@@ -1,9 +1,9 @@
 # Контекст тестирования my-raft (Maven)
 
 Актуально для текущего состояния: Raft с выборами лидера, репликацией лога, коммитом по большинству
-и внутренним REST API записи/чтения; Java 21 / Spring Boot 3.3.5.
+и Raft-level REST API над сырым логом; Java 21 / Spring Boot 3.3.5.
 
-Все проверки в этом файле — Maven-тесты: `mvn test` — **68/68, BUILD SUCCESS**.
+Все проверки в этом файле — Maven-тесты: `mvn test` — **66/66, BUILD SUCCESS**.
 Тесты не запускают реальные JVM, `.cmd`-скрипты, JAR и не слушают фиксированные порты.
 
 ## Как запускать
@@ -11,7 +11,7 @@
 ```bash
 mvn test                                  # весь набор
 mvn test -Dtest=RaftReplicationTest        # один класс
-mvn test -Dtest=RaftClientApiTest#blankKeyIsRejected  # один метод
+mvn test -Dtest=RawRaftLogApiTest#rawPayloadIsAppendedAndApplied  # один метод
 mvn clean package -DskipTests              # сборка без тестов
 ```
 
@@ -37,7 +37,7 @@ Maven в PATH отсутствует; на этой машине использ�
 |---|---:|---|
 | `MyRaftApplicationTests` | 1 | загрузка Spring-контекста приложения |
 | `api.StatusResponseJsonTest` | 1 | JSON `GET /status`, свойство `isLeader` |
-| `api.RaftClientApiTest` | 10 | `POST /raft/log` → чтение значения, JSON `null`, `503` с `leaderId` с фолловера и `leaderId=null` без лидера, `400` на пустой ключ, `504` apply-timeout с догоном после рестарта; `found=false` против JSON `null`; `GET /raft/log` без NoOp после смены лидера/рестарта; round-trip JSON-типов и `previousValue` |
+| `api.RawRaftLogApiTest` | 8 | `POST /raft/log` с сырым payload → `{index, term, result}`: непрозрачный результат KV (`previousValue`/`value`), JSON `null`, `503` с `leaderId` с фолловера и `leaderId=null` без лидера, `400` на неизвестный `type`/`NOOP`, `504` apply-timeout с догоном после рестарта; `GET /raft/log` с `payload` без NoOp после смены лидера/рестарта; round-trip JSON-типов |
 | `raft.RaftElectionTest` | 3 | начальное состояние FOLLOWER, персистентность term/vote, восстановление состояния из storage |
 | `raft.RaftNodeElectionTest` | 1 | одиночный узел становится лидером без пиров |
 | `raft.RaftStateAtomicityTest` | 4 | монотонность `updateTermAndVote`, выборы и self-vote, запись лога вместе с term/vote, ровно один голос в терме при конкуренции |
@@ -53,8 +53,8 @@ Maven в PATH отсутствует; на этой машине использ�
 | `raft.storage.FileRaftStorageTest` | 5 | запись/чтение файла, перезапись, лог вместе с term/vote, fail-fast на отсутствии/старом/неизвестном `formatVersion` |
 | `raft.storage.FileRaftStorageRestartTest` | 1 | рестарт: term/vote/лог и `formatVersion=2` восстанавливаются, `commitIndex`/`lastApplied`/роль/`leaderId` сбрасываются |
 
-Итого 68 тестов в 17 классах. Отказоустойчивость и клиентский REST API покрываются тестами
-`RaftReplicationTest`, `FileRaftStorageRestartTest` и `RaftClientApiTest`.
+Итого 66 тестов в 17 классах. Отказоустойчивость и Raft-level REST API покрываются тестами
+`RaftReplicationTest`, `FileRaftStorageRestartTest` и `RawRaftLogApiTest`.
 
 ## Что не покрывается Maven-тестами
 

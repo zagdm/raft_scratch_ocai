@@ -11,7 +11,7 @@ raft:
   node-id: node-1
   election-timeout-min-ms: 500
   election-timeout-max-ms: 700
-  heartbeat-interval-ms: 100
+  heartbeat-interval-ms: 200
   storage-path: data/raft-state.json
   client:
     apply-timeout-ms: 5000

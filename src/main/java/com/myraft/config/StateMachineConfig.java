@@ -18,7 +18,7 @@ public class StateMachineConfig {
         return new KvCommandsModule();
     }
 
-    /** Конкретный тип нужен API-адаптеру для чтения KV; для ядра это по-прежнему {@link StateMachine}. */
+    /** Конкретный бин регистрирует первую реализацию SM; для ядра это по-прежнему {@link StateMachine}. */
     @Bean
     public KvStateMachine stateMachine() {
         return new KvStateMachine();

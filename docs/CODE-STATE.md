@@ -1,18 +1,18 @@
 # Состояние кода и контракты ключевых классов (my-raft)
 
 Актуальный снимок реализации (Raft с выборами лидера, моделью лога и персистентностью, абстрактной
-state machine с KV-конкретизацией, репликацией/коммитом и внутренним REST API записи/чтения — этапы 1–4,
-Spring Boot 3.3.5, Java 21). Документ фиксирует **контракты ключевых классов в текущем коде**,
+state machine с KV-конкретизацией, репликацией/коммитом и Raft-level REST API над сырым логом —
+этапы 1–4, Spring Boot 3.3.5, Java 21). Документ фиксирует **контракты ключевых классов в текущем коде**,
 включая ответственность за атомарность/конкурентность. Целевой внешний контракт
 `docs/client_openapi.json` не реализован.
 
 ## Стек и структура
 - Java 21, Spring Boot 3.3.5, Maven (`spring-boot-starter-web`, `spring-boot-configuration-processor`, `spring-boot-starter-test`).
 - Основные пакеты: `api`, `config`, `raft.model`, `raft.fsm`, `raft.fsm.kv`, `raft.rpc`, `raft.rpc.dto`, `raft.storage`, `raft.timer`, `raft` (`RaftNode`).
-- Конфигурация (`application.yml`, по умолчанию): `raft.election-timeout-min-ms=500`, `raft.election-timeout-max-ms=700`, `raft.heartbeat-interval-ms=100`, `raft.storage-path=data/raft-state.json`, `raft.client.apply-timeout-ms=5000`, `RestTemplate` connect/read `200ms`.
-- Тесты: `mvn test` — 68 тестов, BUILD SUCCESS (17 классов; 19 исходных + 16 этапа 1 + 15 этапа 2 + 5 этапа 3 + 5 этапа 4 + 3 отказоустойчивости + 5 клиентских): `MyRaftApplicationTests` (`@SpringBootTest` contextLoads), `StatusResponseJsonTest`, `api.RaftClientApiTest`, `RaftElectionTest`, `RaftNodeElectionTest`, `RaftStateAtomicityTest`, `raft.RaftNodeApplyTest`, `raft.RaftReplicationTest`, `raft.rpc.RaftRpcOutcomeTest`, `raft.rpc.RaftRpcServiceAtomicityTest`, `FileRaftStorageTest`, `raft.storage.FileRaftStorageRestartTest`, `raft.model.RaftLogTest`, `raft.model.RaftCommandJsonTest`, `raft.fsm.kv.KvStateMachineTest`, `raft.rpc.RaftVoteFreshnessTest`, `raft.rpc.dto.RaftDtoJsonTest`.
+- Конфигурация (`application.yml`, по умолчанию): `raft.election-timeout-min-ms=500`, `raft.election-timeout-max-ms=700`, `raft.heartbeat-interval-ms=200`, `raft.storage-path=data/raft-state.json`, `raft.client.apply-timeout-ms=5000`, `RestTemplate` connect/read `200ms`.
+- Тесты: `mvn test` — 66 тестов, BUILD SUCCESS (17 классов): `MyRaftApplicationTests` (`@SpringBootTest` contextLoads), `StatusResponseJsonTest`, `api.RawRaftLogApiTest`, `RaftElectionTest`, `RaftNodeElectionTest`, `RaftStateAtomicityTest`, `raft.RaftNodeApplyTest`, `raft.RaftReplicationTest`, `raft.rpc.RaftRpcOutcomeTest`, `raft.rpc.RaftRpcServiceAtomicityTest`, `FileRaftStorageTest`, `raft.storage.FileRaftStorageRestartTest`, `raft.model.RaftLogTest`, `raft.model.RaftCommandJsonTest`, `raft.fsm.kv.KvStateMachineTest`, `raft.rpc.RaftVoteFreshnessTest`, `raft.rpc.dto.RaftDtoJsonTest`.
 - Тесты отказоустойчивости: `RaftReplicationTest` расширен сценариями гибели лидера/фолловера и перезапуска узла поверх того же `RaftStorage`; `FileRaftStorageRestartTest` проверяет восстановление term/vote/лога и сброс volatile-полей.
-- Клиентские тесты: `RaftClientApiTest` расширен проверками `503` без лидера, `504` apply-timeout с незакоммиченной записью и догоном после рестарта, `found=false` против JSON `null`, `/raft/log` после смены лидера/рестарта и round-trip JSON-типов. Production-код не затрагивается.
+- Тесты Raft-level API: `RawRaftLogApiTest` проверяет запись сырого payload и получение прозрачного `result`, `503` с лидером и без лидера, `400` на неизвестный тип/`NOOP`, `504` apply-timeout с догоном после рестарта, `GET /raft/log` без NoOp после смены лидера/рестарта и round-trip JSON-типов. Production-код не затрагивается.
 
 ## Контракты ключевых классов
 
@@ -20,7 +20,7 @@ Spring Boot 3.3.5, Java 21). Документ фиксирует **контра�
 - `raft.fsm.StateMachine<R>` — абстракция детерминированной SM: `ApplyResult<R> apply(long index, Command command)`; `snapshot()/restore(Snapshot)` — future-default (`UnsupportedOperationException`), не реализуются. Требования к concrete SM: детерминизм, идемпотентность по индексу, быстрый apply без сетевых/дисковых побочных эффектов под `nodeLock`.
 - `raft.fsm.Command` — **открытый** маркер пользовательских команд с `@JsonTypeInfo(property = "type")`, без `@JsonSubTypes` в ядре. Concrete-типы регистрируются внешним `KvCommandsModule` (Jackson `SimpleModule`, `PUT → PutCommand`); неизвестный `type` → ошибка десериализации. Ядро не знает KV-семантику.
 - `raft.fsm.ApplyResult<R>(previousValue, value, index)` — результат apply; ядро хранит его как непрозрачный `ApplyResult<?>`.
-- `raft.fsm.kv.KvStateMachine implements StateMachine<JsonNode>` — первая конкретизация: `Map<String, JsonNode>` (ConcurrentHashMap), `get(key)` и `contains(key)` для чтения API (`contains` отличает отсутствующий ключ от JSON null). `PutCommand(key, JsonNode value)` (`type=PUT`) отвергает пустой `key`, Java `null` нормализуется в `NullNode`; неизвестная команда → `IllegalArgumentException`. KV-специфичный `key` логируется только в concrete SM.
+- `raft.fsm.kv.KvStateMachine implements StateMachine<JsonNode>` — первая конкретизация: `Map<String, JsonNode>` (ConcurrentHashMap). `get(key)`/`contains(key)` остаются для будущего клиентского API (`contains` отличает отсутствующий ключ от JSON null); в текущем Raft API прямого чтения KV нет. `PutCommand(key, JsonNode value)` (`type=PUT`) отвергает пустой `key`, Java `null` нормализуется в `NullNode`; неизвестная команда → `IllegalArgumentException`. KV-специфичный `key` логируется только в concrete SM.
 - `raft.model.RaftCommand` — sealed-конверт лога: `UserCommand(Command payload)` (`type=USER`) и `NoOpCommand` (`type=NOOP`). `NoOpCommand` — Raft-уровневый маркер, **не команда SM**, до `StateMachine.apply` не доходит. Формат этапа 1 (`type=PUT/NOOP` напрямую) не поддерживается.
 - `LogEntry(index, term, command)` — неизменяемая запись лога; индексы начинаются с 1, `term >= 0`, `command != null`, тип `command` — `RaftCommand`.
 - `RaftLog(entries)` — неизменяемое представление лога с проверкой непрерывности индексов:
@@ -160,31 +160,33 @@ Spring Boot 3.3.5, Java 21). Документ фиксирует **контра�
 
 **Ответственность за атомарность/конкурентность:** набор полей `RaftState` согласован между собой (один `readLock`); `peers` берутся из статической конфигурации. `nodeLock` не участвует, поэтому `/status` не блокирует Raft-переходы и не может вызвать инверсию блокировок.
 
-### `api.RaftClientController` и `api.RaftClientService` (этап 4)
-**Назначение:** внутренний клиентский API записи/чтения поверх ядра Raft. Внешний контракт
+### `api.RawRaftLogController` и `api.RawRaftLogService` (Raft-level API)
+**Назначение:** API самого Raft — запись и чтение **сырых payload-ов** реплицируемого лога.
+Слой не знает о KV state machine и о типе результата apply. Внешний контракт
 `docs/client_openapi.json` (`POST /query`, `GET /query`, `GET /log`) остаётся целевым и не реализован.
 
 **Контракт контроллера:**
-- `POST /raft/log` — тело `AppendRequest { key, value: JsonNode }`; только лидер. Успех —
-  `AppendResponse { previousValue, value, index }` из `ApplyResult`. Ответ фолловера — `503`
-  с `ApiErrorResponse { error, leaderId }` и без forward; пустой `key` — `400`; таймаут apply — `504`.
-- `GET /raft/log` — список `LogEntryResponse { index, term, key, value }`: только `UserCommand`
+- `POST /raft/log` — тело — произвольный `Command` (`{"type":"PUT","key":"k","value":"v"}`); только лидер. Успех —
+  `RawLogAppendResponse { index, term, result: ApplyResult<?> }`, где `result` отдаётся непрозрачным вложенным объектом. Ответ фолловера — `503`
+  с `ApiErrorResponse { error, leaderId }` и без forward; неизвестный `type`/`NOOP` — `400`; таймаут apply — `504`.
+- `GET /raft/log` — список `RawLogEntryResponse { index, term, payload: Command }`: только `UserCommand`
   в порядке индекса, `NoOpCommand` отфильтрован.
-- `GET /raft/kv?key=...` — `KvReadResponse { key, value, found }`; `value = null` допустим,
-  `found=false` означает отсутствие ключа.
+- `GET /raft/kv` удалён: чтение значения относится к следующему клиентскому этапу.
 - MDC `nodeId/term/role` выставляется из одного `RaftState.snapshot()` на каждый запрос,
   в том числе в обработчиках ошибок (`@ExceptionHandler`: `NotLeaderException`, `ApplyTimeoutException`,
-  `IllegalArgumentException`).
+  `IllegalArgumentException`/`HttpMessageNotReadableException`).
 
 **Контракт сервиса (API-адаптер):**
-- Конструктор `RaftClientService(RaftNode, RaftState, KvStateMachine, applyTimeoutMs)` (`raft.client.apply-timeout-ms`, по умолчанию 5000 мс).
-- `append(key, value)`: валидирует `key`, проверяет лидерство по `RaftState.snapshot()`, вызывает
-  `RaftNode.appendUserCommand(new PutCommand(key, value))`, логирует `client append accepted`, ждёт
-  `awaitApplied(index, timeout)` и сужает непрозрачный `ApplyResult<?>` до `ApplyResult<JsonNode>`;
-  логирует `client append responded`. Если лидерство изменилось между снимком и append — тот же `503 + leaderId`.
-- `readLog()`: читает `RaftState.logSnapshot()`, берёт только `UserCommand`/`PutCommand` без захвата
-  `nodeLock`; логирует `log read`. `readKv(key)`: `get`/`contains` из `KvStateMachine`, логирует `kv read`.
-- Ядро по-прежнему не знает KV-семантику: конкретизация `ApplyResult` и DTO происходят только здесь.
+- Конструктор `RawRaftLogService(RaftNode, RaftState, applyTimeoutMs)` (`raft.client.apply-timeout-ms`, по умолчанию 5000 мс).
+- `append(command)`: проверяет лидерство по `RaftState.snapshot()`, вызывает
+  `RaftNode.appendUserCommand(command)` (узел сам оборачивает payload в `UserCommand`), логирует
+  `raw log entry accepted`, читает терм из `RaftState.logSnapshot().termAt(index)`, ждёт
+  `awaitApplied(index, timeout)` и возвращает `ApplyResult<?>` без cast к `ApplyResult<JsonNode>`.
+  Если лидерство изменилось между снимком и append (`index < 0`) — тот же `503 + leaderId`.
+- `readLog()`: читает `RaftState.logSnapshot()`, берёт только `UserCommand` без захвата
+  `nodeLock`; логирует `raw log read`. Прямого чтения KV нет.
+- Ожидание apply и `result` собраны в одном методе `append`: при переходе к клиентскому API
+  эту зависимость можно убрать локально, не меняя ядро и `GET /raft/log`.
 
 **Ответственность за атомарность/конкурентность:** проверка лидерства и чтение лога используют
 согласованные снимки `RaftState`; ожидание apply не удерживает `nodeLock`. MDC в exception-хендлерах
@@ -205,14 +207,14 @@ Spring Boot 3.3.5, Java 21). Документ фиксирует **контра�
 - `RaftProperties` (`config/RaftProperties.java`): параметры узла/таймингов/пути хранения (значения по умолчанию в классе могут отличаться от `application.yml`; фактические runtime-значения задаются конфигурацией).
 - `ClusterProperties`: список пиров (фильтрация пустых).
 - `RestTemplateConfig`: таймауты HTTP-клиента `200ms/200ms`; `MappingJackson2HttpMessageConverter` использует Spring `ObjectMapper` с зарегистрированными subtype-модулями (иначе `Command` в DTO не десериализуется).
-- `StateMachineConfig`: бины `KvCommandsModule` (реестр `PUT → PutCommand`) и `KvStateMachine` (тип объявлен конкретным для API-адаптера, для ядра остаётся `StateMachine<?>`).
+- `StateMachineConfig`: бины `KvCommandsModule` (реестр `PUT → PutCommand`, нужен Jackson для десериализации `Command`) и `KvStateMachine` (конкретная реализация; для ядра остаётся `StateMachine<?>`). Raft-level API не зависит от конкретного типа SM.
 - DTO RPC: `RequestVoteRequest(term, candidateId, lastLogIndex, lastLogTerm)`, `RequestVoteResponse(term, voteGranted)`, `AppendEntriesRequest(term, leaderId, prevLogIndex, prevLogTerm, entries: List<LogEntry>, leaderCommit)`, `AppendEntriesResponse(term, success, lastIndex, conflictTerm, conflictIndex)` — структуры данных без логики синхронизации. `entries` содержат `RaftCommand`-конверт; получатель проверяет журнал по `prevLog*`; ответ несёт `lastIndex` и conflict-подсказки; JSON round-trip покрыт тестами.
-- DTO клиентского API: `AppendRequest(key, value)`, `AppendResponse(previousValue, value, index)`, `LogEntryResponse(index, term, key, value)`, `KvReadResponse(key, value, found)`, `ApiErrorResponse(error, leaderId)` — только данные, синхронизации не содержат.
+- DTO Raft-level API: `RawLogAppendResponse(index, term, result: ApplyResult<?>)`, `RawLogEntryResponse(index, term, payload: Command)`, `ApiErrorResponse(error, leaderId)` — только данные, синхронизации не содержат. `result` не приводится к `ApplyResult<JsonNode>`: API передаёт результат SM непрозрачно.
 
 ## Границы ответственности по атомарности (сводно)
 - **Атомарно и с persist-before-visible:** инкремент терма/выдача голоса/монотонное обновление `currentTerm,votedFor` и изменение лога (`RaftState` + `RaftStorage.persist(PersistedState)`).
 - **Атомарно в рамках процесса (под `nodeLock`):** составные переходы узла `FOLLOWER/CANDIDATE/LEADER` + `leaderId` + election timer + запуск/остановка heartbeats + `nextIndex`/`matchIndex` + изменение лога и `commitIndex`/`lastApplied` + apply + обработка входящих RPC и колбэков ответов; решение и его side-effects логируются из `before/after`-снапшотов этого перехода.
-- **Вне `nodeLock`:** сетевые вызовы (`RaftRpcClient`), построение `/status` и клиентских чтений (только `RaftState.snapshot()`/`logSnapshot()`), ожидание apply в `RaftClientService` (`awaitApplied`).
+- **Вне `nodeLock`:** сетевые вызовы (`RaftRpcClient`), построение `/status` и чтение сырого лога (только `RaftState.snapshot()`/`logSnapshot()`), ожидание apply в `RawRaftLogService` (`awaitApplied`).
 - **Порядок блокировок:** `nodeLock` → лок `RaftState`; обратный порядок запрещён (внутренний лок `RaftState` не экспонируется). `RaftRpcClient` не удерживает ни один из локов во время HTTP-вызова.
 - **Источники конкуренции:** HTTP-запросы (`/raft/*`, `/status`), `raft-election-timer`, `raft-heartbeat`, асинхронные RPC-вызовы/колбэки (`CompletableFuture.supplyAsync`).
 
@@ -224,14 +226,14 @@ Spring Boot 3.3.5, Java 21). Документ фиксирует **контра�
 - Этап 1 добавил: `vote rejected (log not up-to-date)` (INFO, из `before`-снапшота и полей кандидата) и `log persist failed` (ERROR, из фиксируемого `term/votedFor/logSize` внутри `RaftState`).
 - Этап 2 добавил: `entry applied` (INFO, `index`/`lastApplied`, без KV-ключа), `no-op applied` и `apply skipped` (DEBUG), `kv applied index=... key=...` (DEBUG, только в `KvStateMachine`).
 - Этап 3 добавил: `no-op entry appended`, `log entry appended` (follower, батч), `log conflict truncated`, `log mismatch rejected`, `log replicated to ...` (DEBUG), `nextIndex decremented ...` (DEBUG), `commitIndex advanced from=... to=...` (лидер с `term`, follower с `leaderCommit`). MDC выставляется в heartbeat-потоке и async-колбэках; детали по пирам — DEBUG, решения — INFO.
-- Этап 4 добавил: `client append accepted` (key, index, term, размер value), `client append responded` (index, previousValue/value), `client redirected` (leaderId), `log read` (count, lastIndex), `kv read` (key, found). MDC выставляется в контроллере и повторно в exception-хендлерах.
+- Raft-level API добавил: `raw log entry accepted` (index, term), `raw log append responded` (index, term), `client redirected` (leaderId), `raw log read` (count, lastIndex). MDC выставляется в контроллере и повторно в exception-хендлерах.
 
 ## Оставшиеся ограничения реализации
-- Репликация лога, NoOp после избрания, коммит по большинству и внутренний REST API записи/чтения реализованы (этапы 3–4). Остаются нереализованными: снапшоты, pre-vote, динамическая конфигурация кластера и внешний контракт `docs/client_openapi.json`.
+- Репликация лога, NoOp после избрания, коммит по большинству и Raft-level REST API над сырым логом реализованы (этапы 3–4). Остаются нереализованными: снапшоты, pre-vote, динамическая конфигурация кластера, чтение KV и внешний контракт `docs/client_openapi.json`.
 - Персистируются `formatVersion/currentTerm/votedFor/log[]`; `role/leaderId`, `commitIndex`/`lastApplied`, `nextIndex`/`matchIndex` не восстанавливаются (volatile по Figure 2; индексы репликации инициализируются заново при каждом лидерстве).
 - Старые файлы этапа 1 (без `formatVersion` или со старым форматом) не читаются — fail-fast `unsupported raft state format`; legacy-reader не предусмотрен.
 - `AppendEntries` проверяет согласованность лога по `prevLogIndex`/`prevLogTerm`, вырезает конфликтующий хвост и дописывает батч идемпотентно; `success=true` возвращается только после успешной персистенции.
 - При равном терме запрос принимается только от уже известного лидера (`leaderId == null` или совпадает); от другого лидера — `REJECTED_FOREIGN_LEADER`. Проверка терма/лидера предшествует проверке содержимого журнала.
 - Коммит записей прошлых термов косвенный: лидер коммитит только запись своего терма по большинству; `NoOpCommand` не попадает в `StateMachine`.
-- Внутренний REST API (`POST /raft/log`, `GET /raft/log`, `GET /raft/kv`) реализован: лидер отвечает после коммита/apply, фолловер — `503 + leaderId` без forward, `NoOpCommand` из клиентских ответов исключён. Forward на лидера и внешний контракт `docs/client_openapi.json` (`POST /query`, `GET /query`, `GET /log`) не реализованы.
+- Raft-level REST API (`POST /raft/log`, `GET /raft/log`) реализован: лидер пока отвечает после коммита/apply и возвращает непрозрачный `result`, фолловер — `503 + leaderId` без forward, `NoOpCommand` из ответов исключён. `GET /raft/kv` удалён; forward на лидера, чтение KV и внешний контракт `docs/client_openapi.json` (`POST /query`, `GET /query`, `GET /log`) не реализованы.
 - `nodeLock` сериализует переходы только внутри одного процесса; корректность между узлами по-прежнему опирается на Raft-инварианты терма/голоса/лога.
