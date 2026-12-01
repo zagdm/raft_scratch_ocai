@@ -5,6 +5,7 @@ import com.myraft.raft.RaftNode;
 import com.myraft.raft.model.AppendEntriesEvent;
 import com.myraft.raft.model.AppendEntriesOutcome;
 import com.myraft.raft.model.NodeRole;
+import com.myraft.raft.model.RaftLog;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.RaftState.RaftStateSnapshot;
 import com.myraft.raft.model.RequestVoteEvent;
@@ -49,15 +50,25 @@ public class RaftRpcService {
         try {
             log.debug("RequestVote received <- {} term={}", request.getCandidateId(), request.getTerm());
 
-            // Prefilter по снапшоту: оба случая монотонно неприменимы, узел не вызывается.
-            RequestVoteOutcome outcome = request.getTerm() < pre.currentTerm()
-                    ? new RequestVoteOutcome(RequestVoteEvent.REJECTED_STALE_TERM, new StateTransition(pre, pre))
-                    : request.getTerm() == pre.currentTerm()
-                            && pre.votedFor() != null
-                            && !pre.votedFor().equals(request.getCandidateId())
-                            ? new RequestVoteOutcome(RequestVoteEvent.REJECTED_ALREADY_VOTED,
-                                    new StateTransition(pre, pre))
-                            : raftNode.handleRequestVote(request);
+            // Prefilter по снапшоту: случаи, монотонно неприменимые к узлу.
+            // При term > currentTerm узел всё равно вызывается, чтобы шагнуть вниз по §5.1.
+            RequestVoteOutcome outcome;
+            if (request.getTerm() < pre.currentTerm()) {
+                outcome = new RequestVoteOutcome(RequestVoteEvent.REJECTED_STALE_TERM,
+                        new StateTransition(pre, pre));
+            } else if (request.getTerm() == pre.currentTerm()
+                    && pre.votedFor() != null
+                    && !pre.votedFor().equals(request.getCandidateId())) {
+                outcome = new RequestVoteOutcome(RequestVoteEvent.REJECTED_ALREADY_VOTED,
+                        new StateTransition(pre, pre));
+            } else if (request.getTerm() == pre.currentTerm()
+                    && !RaftLog.isAtLeastAsUpToDate(request.getLastLogTerm(), request.getLastLogIndex(),
+                            pre.lastLogTerm(), pre.lastLogIndex())) {
+                outcome = new RequestVoteOutcome(RequestVoteEvent.REJECTED_LOG_NOT_UP_TO_DATE,
+                        new StateTransition(pre, pre));
+            } else {
+                outcome = raftNode.handleRequestVote(request);
+            }
 
             // Повторный голос тому же кандидату — решение сервиса по before/after узла.
             outcome = resolveRepeat(request, outcome);
@@ -100,9 +111,11 @@ public class RaftRpcService {
             updateMdc(after);
             logAppendEntriesDecision(request, outcome);
 
-            AppendEntriesResponse response = new AppendEntriesResponse(after.currentTerm(), outcome.accepted());
-            log.debug("AppendEntries response sent -> {} term={} success={}",
-                    request.getLeaderId(), response.getTerm(), response.isSuccess());
+            AppendEntriesOutcome.Details details = outcome.details();
+            AppendEntriesResponse response = new AppendEntriesResponse(after.currentTerm(), outcome.accepted(),
+                    after.lastLogIndex(), details.conflictTerm(), details.conflictIndex());
+            log.debug("AppendEntries response sent -> {} term={} success={} lastIndex={}",
+                    request.getLeaderId(), response.getTerm(), response.isSuccess(), response.getLastIndex());
             return response;
         } finally {
             clearMdc();
@@ -137,6 +150,11 @@ public class RaftRpcService {
                     candidate, request.getTerm(), term);
             case REJECTED_ALREADY_VOTED -> log.info(
                     "vote rejected (already voted / condition failed) to {} term={}", candidate, term);
+            case REJECTED_LOG_NOT_UP_TO_DATE -> log.info(
+                    "vote rejected (log not up-to-date) from={} candidateLastLogTerm={} candidateLastLogIndex={}"
+                            + " localLastLogTerm={} localLastLogIndex={} term={}",
+                    candidate, request.getLastLogTerm(), request.getLastLogIndex(),
+                    state.before().lastLogTerm(), state.before().lastLogIndex(), term);
         }
     }
 
@@ -144,6 +162,17 @@ public class RaftRpcService {
         StateTransition state = outcome.state();
         int term = state.after().currentTerm();
         String leader = request.getLeaderId();
+        AppendEntriesOutcome.Details details = outcome.details();
+
+        if (details.truncated()) {
+            log.info("log conflict truncated from={} appended={} term={}",
+                    details.lastNewIndex() - details.appended() + 1, details.appended(), term);
+        }
+        if (details.appended() > 0) {
+            log.info("log entry appended count={} lastNewIndex={} from={} term={}",
+                    details.appended(), details.lastNewIndex(), leader, term);
+        }
+
         switch (outcome.event()) {
             case ACCEPTED_TERM_ADVANCED -> log.info(
                     "stepping down (incoming AppendEntries has higher term) newTerm={} from={}", term, leader);
@@ -156,6 +185,13 @@ public class RaftRpcService {
                 }
             }
             case ACCEPTED_IDEMPOTENT -> log.debug("heartbeat accepted (no state change) from={} term={}", leader, term);
+            case ACCEPTED_LOG_APPENDED, ACCEPTED_LOG_TRUNCATED -> log.debug(
+                    "log entries accepted from={} term={} count={}", leader, term, details.appended());
+            case REJECTED_LOG_MISMATCH -> log.info(
+                    "log mismatch rejected from={} term={} prevLogIndex={} prevLogTerm={}"
+                            + " localLastLogIndex={} localLastLogTerm={}",
+                    leader, term, request.getPrevLogIndex(), request.getPrevLogTerm(),
+                    state.after().lastLogIndex(), state.after().lastLogTerm());
             case REJECTED_STALE_TERM -> log.debug(
                     "heartbeat ignored (incoming AppendEntries stale term) from={} theirTerm={} term={}",
                     leader, request.getTerm(), term);

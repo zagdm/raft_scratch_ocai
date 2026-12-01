@@ -28,10 +28,11 @@ public class FileRaftStorage implements RaftStorage {
     private static final Logger log = LoggerFactory.getLogger(FileRaftStorage.class);
 
     private final Path file;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
 
-    public FileRaftStorage(RaftProperties raftProperties) {
+    public FileRaftStorage(RaftProperties raftProperties, ObjectMapper objectMapper) {
         this.file = Path.of(raftProperties.getStoragePath());
+        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -45,8 +46,13 @@ public class FileRaftStorage implements RaftStorage {
             if (state == null) {
                 return PersistedState.EMPTY;
             }
-            log.debug("storage loaded path={} term={} votedFor={}",
-                    file.toAbsolutePath(), state.term(), state.votedFor());
+            if (state.formatVersion() != PersistedState.CURRENT_FORMAT_VERSION) {
+                throw new IllegalStateException("unsupported raft state format version="
+                        + state.formatVersion() + " expected=" + PersistedState.CURRENT_FORMAT_VERSION
+                        + " path=" + file.toAbsolutePath());
+            }
+            log.debug("storage loaded path={} term={} votedFor={} formatVersion={}",
+                    file.toAbsolutePath(), state.term(), state.votedFor(), state.formatVersion());
             return state;
         } catch (IOException e) {
             // Молча начинать с term=0 нельзя: это может привести к двойному голосованию.
@@ -55,8 +61,7 @@ public class FileRaftStorage implements RaftStorage {
     }
 
     @Override
-    public synchronized void persist(int term, String votedFor) {
-        PersistedState state = new PersistedState(term, votedFor);
+    public synchronized void persist(PersistedState state) {
         Path absolute = file.toAbsolutePath();
         Path tmp = absolute.resolveSibling(absolute.getFileName() + ".tmp");
         try {
@@ -77,7 +82,8 @@ public class FileRaftStorage implements RaftStorage {
             } catch (AtomicMoveNotSupportedException e) {
                 Files.move(tmp, absolute, StandardCopyOption.REPLACE_EXISTING);
             }
-            log.trace("storage persisted term={} votedFor={}", term, votedFor);
+            log.trace("storage persisted term={} votedFor={} logSize={}",
+                    state.term(), state.votedFor(), state.logSize());
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to persist Raft state to " + absolute, e);
         }
