@@ -1,13 +1,13 @@
 # my-raft
 
-Минимальная реализация протокола Raft на **Java 21** + **Spring Boot 3.3.5**: выбор лидера, heartbeats, репликация лога с коммитом по большинству, применение команд к KV и внутренний REST API над сырым реплицируемым логом.
+Минимальная реализация протокола Raft на **Java 21** + **Spring Boot 3.3.5**: выбор лидера, heartbeats, репликация лога с коммитом по большинству, применение команд к KV, клиентский API хэш-таблицы и внутренний REST API над сырым реплицируемым логом.
 
 ## Возможности
 
 - **Leader Election** — автоматический выбор лидера, NoOp нового терма после избрания
 - **Репликация лога** — `AppendEntries` с проверкой `prevLog*`, откатом `nextIndex` при конфликте и коммитом по большинству
 - **State machine** — применение закоммиченных команд к KV (`PUT`), результат доступен клиенту
-- **REST API** — `GET /status`, `POST /raft/log`, `GET /raft/log` (сырые payload-ы лога)
+- **REST API** — `GET /status`, клиентские `POST /query`, `GET /query`, `GET /log`; Raft-level `POST /raft/log`, `GET /raft/log`
 - **Персистентность** — `currentTerm`, `votedFor` и лог в файле (`formatVersion=2`) или in-memory
 - **Windows-скрипты** — удобный запуск кластера из консоли Windows
 
@@ -76,9 +76,79 @@ GET http://localhost:8080/status
 }
 ```
 
+## Клиентский API хэш-таблицы
+
+Реализует контракт `docs/client_openapi.json`: запись, чтение по ключу и список пользовательских команд лога.
+
+```http
+POST /query
+Content-Type: application/json
+
+{"key":"greeting","value":"hello"}
+```
+
+Успешная запись возвращает `200` с пустым телом. Значение может быть любым JSON, включая `null`.
+Запись принимает только лидер и отвечает после коммита и apply; не-лидер пересылает запрос известному
+лидеру. Для ограничения цепочки пересылок используется внутренний заголовок `X-Raft-Forward-Hops`
+(не часть OpenAPI-контракта): допускается не более одной пересылки. Если лидер неизвестен/недоступен
+или лимит исчерпан — `503 {"error":"...","leaderId":"..."}`, таймаут apply — `504`.
+
+```http
+GET /query?key=greeting
+```
+
+```json
+{"key":"greeting","value":"hello"}
+```
+
+Для отсутствующего ключа возвращается `200` с `"value": null`. `GET /log` отдаёт только
+пользовательские `PUT`-команды в порядке индекса лога; NoOp и координаты `index`/`term` не включаются:
+
+```json
+[{"key":"greeting","value":"hello"}]
+```
+
+Ошибки валидации приходят в форме FastAPI `HTTPValidationError` (`422` с массивом `detail[]`).
+
+### Примеры через curl (cmd.exe)
+
+Лидер — узел с `"isLeader": true` в `/status` (см. команды выше). Далее подставь порт лидера вместо `18080`.
+В `cmd.exe` двойные кавычки внутри JSON экранируются бэкслешем (`\"`).
+
+Запись значений (любые JSON-типы, включая `null`):
+
+```cmd
+curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json" -d "{\"key\":\"greeting\",\"value\":\"hello\"}"
+curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json" -d "{\"key\":\"counter\",\"value\":42}"
+curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json" -d "{\"key\":\"flags\",\"value\":{\"enabled\":true,\"retries\":3}}"
+curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json" -d "{\"key\":\"tags\",\"value\":[\"raft\",\"kv\"]}"
+curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json" -d "{\"key\":\"nothing\",\"value\":null}"
+```
+
+Чтение по ключу (для отсутствующего ключа вернётся `"value":null`):
+
+```cmd
+curl -sS "http://localhost:18080/query?key=greeting"
+curl -sS "http://localhost:18080/query?key=missing"
+```
+
+Список пользовательских команд лога (без NoOp и координат `index/term`):
+
+```cmd
+curl -sS http://localhost:18080/log
+```
+
+Запись на фолловере тоже работает: узел пересылает запрос лидеру (максимум один hop). При неизвестном лидере вернётся `503` с `leaderId`:
+
+```cmd
+curl -i -sS -X POST http://localhost:18081/query -H "Content-Type: application/json" -d "{\"key\":\"from-follower\",\"value\":1}"
+```
+
+> В PowerShell используй `curl.exe` и одинарные кавычки вокруг JSON: `-d '{"key":"greeting","value":"hello"}'`.
+
 ## API сырого лога Raft
 
-Это уровень самого Raft: API принимает payload команды как есть и не знает о KV-семантике.
+Это отдельный уровень самого Raft: API принимает payload команды как есть и не знает о KV-семантике.
 Запись принимает только лидер и отвечает после коммита и применения команды:
 
 ```http
@@ -102,7 +172,7 @@ Content-Type: application/json
 неизвестный `type` или служебный `NOOP` — `400`, таймаут ожидания apply — `504`.
 `GET /raft/log` возвращает только пользовательские записи:
 `[{"index":2,"term":1,"payload":{"type":"PUT","key":"k","value":...}}]`; NoOp не показывается.
-Отдельного `GET /raft/kv` больше нет: чтение значения относится к следующему клиентскому этапу.
+Отдельного `GET /raft/kv` нет: чтение значения выполняется клиентским `GET /query`.
 
 ### Ручная проверка через curl (cmd.exe)
 
@@ -149,7 +219,7 @@ curl -i -sS -X POST http://localhost:18080/raft/log -H "Content-Type: applicatio
 ## Тесты
 
 ```bash
-mvn test    # 66 тестов, BUILD SUCCESS
+mvn test    # 77 тестов в 19 классах, BUILD SUCCESS
 ```
 
 Подробности о покрытии — в `docs/TEST-CONTEXT.md`.
