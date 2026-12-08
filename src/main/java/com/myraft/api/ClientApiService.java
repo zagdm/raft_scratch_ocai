@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.myraft.api.dto.HashtablePostInput;
 import com.myraft.api.dto.HashtablePostOutput;
 import com.myraft.api.dto.ValidationError;
-import com.myraft.api.forwarding.ForwardingHeaders;
 import com.myraft.api.forwarding.LeaderRequestForwarder;
 import com.myraft.api.forwarding.LeaderUnavailableException;
 import com.myraft.config.RaftProperties;
@@ -22,9 +21,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+
+import java.net.URI;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -63,15 +64,15 @@ public class ClientApiService {
 
     /**
      * Записывает значение в хэш-таблицу. На лидере ждёт commit+apply, иначе
-     * пересылает запрос лидеру (не более {@link ForwardingHeaders#MAX_FORWARD_HOPS}).
+     * отвечает 307 redirect на лидера.
      */
-    public ResponseEntity<String> post(HashtablePostInput input, int hops) {
+    public ResponseEntity<String> post(HashtablePostInput input) {
         ValidatedInput validated = validateInput(input);
         RaftStateSnapshot snapshot = raftState.snapshot();
         updateMdc(snapshot);
         try {
             if (snapshot.role() != NodeRole.LEADER) {
-                return forward(input, hops, snapshot.leaderId());
+                return redirectToLeader(snapshot.leaderId());
             }
 
             long index = raftNode.appendUserCommand(new PutCommand(validated.key(), validated.value()));
@@ -81,7 +82,7 @@ public class ClientApiService {
                 if (after.role() == NodeRole.LEADER) {
                     throw new LeaderUnavailableException("leadership changed during append", after.leaderId());
                 }
-                return forward(input, hops, after.leaderId());
+                return redirectToLeader(after.leaderId());
             }
 
             int term = raftState.logSnapshot().termAt(index);
@@ -94,17 +95,16 @@ public class ClientApiService {
         }
     }
 
-    /** Читает значение локально; отсутствующий ключ отдаётся как JSON null. */
+    /** Читает значение локально; отсутствующий ключ возвращает 404. */
     public HashtablePostOutput get(String key) {
         RaftStateSnapshot snapshot = raftState.snapshot();
         updateMdc(snapshot);
         try {
             String validatedKey = validateQueryKey(key);
-            JsonNode value = kvStateMachine.get(validatedKey);
-            if (value == null) {
-                value = NullNode.instance;
+            if (!kvStateMachine.contains(validatedKey)) {
+                throw new KeyNotFoundException(validatedKey);
             }
-            return new HashtablePostOutput(validatedKey, value);
+            return new HashtablePostOutput(validatedKey, kvStateMachine.get(validatedKey));
         } finally {
             clearMdc();
         }
@@ -130,13 +130,10 @@ public class ClientApiService {
         }
     }
 
-    private ResponseEntity<String> forward(HashtablePostInput input, int hops, String leaderId) {
-        if (hops >= ForwardingHeaders.MAX_FORWARD_HOPS) {
-            throw new LeaderUnavailableException(
-                    "forward limit exceeded (hops=" + hops + ")", leaderId);
-        }
-        log.info("client write forwarded leaderId={} nextHops={}", leaderId, hops + 1);
-        return forwarder.forward(HttpMethod.POST, "/query", input, null, hops + 1);
+    private ResponseEntity<String> redirectToLeader(String leaderId) {
+        URI location = forwarder.leaderUri("/query", null);
+        log.info("client write redirected leaderId={} location={}", leaderId, location);
+        return ResponseEntity.status(HttpStatus.TEMPORARY_REDIRECT).location(location).build();
     }
 
     private ValidatedInput validateInput(HashtablePostInput input) {

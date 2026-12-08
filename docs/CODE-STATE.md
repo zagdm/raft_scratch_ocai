@@ -10,10 +10,10 @@ REST API над сырым логом — этапы 1–4, Spring Boot 3.3.5, J
 - Java 21, Spring Boot 3.3.5, Maven (`spring-boot-starter-web`, `spring-boot-configuration-processor`, `spring-boot-starter-test`).
 - Основные пакеты: `api`, `api.forwarding`, `api.dto`, `config`, `raft.model`, `raft.fsm`, `raft.fsm.kv`, `raft.rpc`, `raft.rpc.dto`, `raft.storage`, `raft.timer`, `raft` (`RaftNode`).
 - Конфигурация (`application.yml`, по умолчанию): `raft.election-timeout-min-ms=500`, `raft.election-timeout-max-ms=700`, `raft.heartbeat-interval-ms=200`, `raft.storage-path=data/raft-state.json`, `raft.client.apply-timeout-ms=5000`, Raft RPC `RestTemplate` connect/read `200ms`; отдельный forward-`RestTemplate` — read-timeout `apply-timeout-ms + 1s`.
-- Тесты: `mvn test` — 77 тестов, BUILD SUCCESS (19 классов): `MyRaftApplicationTests` (`@SpringBootTest` contextLoads), `StatusResponseJsonTest`, `api.RawRaftLogApiTest`, `api.ClientApiTest`, `api.forwarding.LeaderRequestForwarderTest`, `RaftElectionTest`, `RaftNodeElectionTest`, `RaftStateAtomicityTest`, `raft.RaftNodeApplyTest`, `raft.RaftReplicationTest`, `raft.rpc.RaftRpcOutcomeTest`, `raft.rpc.RaftRpcServiceAtomicityTest`, `FileRaftStorageTest`, `raft.storage.FileRaftStorageRestartTest`, `raft.model.RaftLogTest`, `raft.model.RaftCommandJsonTest`, `raft.fsm.kv.KvStateMachineTest`, `raft.rpc.RaftVoteFreshnessTest`, `raft.rpc.dto.RaftDtoJsonTest`.
+- Тесты: `mvn test` — 76 тестов, BUILD SUCCESS (19 классов): `MyRaftApplicationTests` (`@SpringBootTest` contextLoads), `StatusResponseJsonTest`, `api.RawRaftLogApiTest`, `api.ClientApiTest`, `api.forwarding.LeaderRequestForwarderTest`, `RaftElectionTest`, `RaftNodeElectionTest`, `RaftStateAtomicityTest`, `raft.RaftNodeApplyTest`, `raft.RaftReplicationTest`, `raft.rpc.RaftRpcOutcomeTest`, `raft.rpc.RaftRpcServiceAtomicityTest`, `FileRaftStorageTest`, `raft.storage.FileRaftStorageRestartTest`, `raft.model.RaftLogTest`, `raft.model.RaftCommandJsonTest`, `raft.fsm.kv.KvStateMachineTest`, `raft.rpc.RaftVoteFreshnessTest`, `raft.rpc.dto.RaftDtoJsonTest`.
 - Тесты отказоустойчивости: `RaftReplicationTest` расширен сценариями гибели лидера/фолловера и перезапуска узла поверх того же `RaftStorage`; `FileRaftStorageRestartTest` проверяет восстановление term/vote/лога и сброс volatile-полей.
 - Тесты Raft-level API: `RawRaftLogApiTest` проверяет запись сырого payload и получение прозрачного `result`, `503` с лидером и без лидера, `400` на неизвестный тип/`NOOP`, `504` apply-timeout с догоном после рестарта, `GET /raft/log` без NoOp после смены лидера/рестарта и round-trip JSON-типов. Production-код не затрагивается.
-- Тесты клиентского API: `ClientApiTest` проверяет `/query`, `/log`, FastAPI `422`, forward/hop-guard и apply-timeout в in-memory кластере; `LeaderRequestForwarderTest` — URL лидера, заголовок hops и pass-through ответа.
+- Тесты клиентского API: `ClientApiTest` проверяет `/query`, `/log`, FastAPI `422`, `307` redirect, absent-key `404` и apply-timeout в in-memory кластере; `LeaderRequestForwarderTest` — URL лидера, заголовок hops, pass-through ответа и разрешение лидера через `cluster.node-urls`.
 
 ## Контракты ключевых классов
 
@@ -199,35 +199,41 @@ REST API над сырым логом — этапы 1–4, Spring Boot 3.3.5, J
 
 **Контракт контроллера:**
 - `POST /query` — тело `HashtablePostInput {key, value}`; ручная валидация, на лидере `PutCommand` +
-  ожидание apply, успех — `200` с пустым телом. Не-лидер пересылает запрос лидеру (не более одного
-  hop через внутренний `X-Raft-Forward-Hops`); ошибки — FastAPI `422 {detail:[...]}`,
-  `503 {error, leaderId}` (лидер неизвестен/недоступен/лимит) или `504` (apply timeout).
-- `GET /query?key=...` — локальное чтение `KvStateMachine.get`; отсутствующий ключ → `200`
-  `{key, value:null}`, невалидный/отсутствующий ключ → `422`.
+  ожидание apply, успех — `200` с пустым телом. Не-лидер отвечает `307 Temporary Redirect` с `Location`
+  на лидера; ошибки — FastAPI `422 {detail:[...]}`, `503 {error, leaderId}` (лидер неизвестен/URL не вычислен)
+  или `504` (apply timeout).
+- `GET /query?key=...` — локальное чтение `KvStateMachine`; отсутствующий ключ → `404 {error, leaderId}`,
+  невалидный/отсутствующий параметр → `422`.
 - `GET /log` — `PutCommand` в порядке индекса лога в виде `{key,value}`, без `index/term` и без NoOp.
-- MDC `nodeId/term/role` выставляется из одного `RaftState.snapshot()` на запрос и очищается в `finally`.
+- MDC `nodeId/term/role` для обычных обработчиков выставляется/очищается в `ClientApiService`; error handlers
+  контроллера выставляют MDC сами.
 
 **Контракт сервиса:**
 - Валидирует `key`/`value` вручную: `JsonNode` сохраняет исходный JSON-тип и отличает отсутствующее
   поле от явного `null`; ошибки собираются в `ClientValidationException`.
 - На лидере вызывает `RaftNode.appendUserCommand` и `awaitApplied`; если лидерство изменилось между
-  снимком и append — повторная проверка и forward с учётом hop-guard.
+  снимком и append — повторная проверка и redirect по актуальному leaderId.
 - `GET /query` и `GET /log` не пересылаются и не удерживают `nodeLock`; лог читается из immutable
   `RaftState.logSnapshot()`.
 
-**Forwarder:**
+**Forwarder (механизм сохранён, client API его не использует):**
 - `forward(HttpMethod, path, body, queryParams, hops)` резолвит `RaftState.snapshot().leaderId()`
-  в URL по соглашению runtime-скриптов (`node-N` → `basePort + N - 1`), отправляет JSON с
+  в URL: сначала по `cluster.node-urls.<nodeId>` (для multi-device), иначе по локальному соглашению
+  runtime-скриптов (`node-N` → `basePort + N - 1`, fallback host `localhost`), отправляет JSON с
   `X-Raft-Forward-Hops = hops + 1` и возвращает `ResponseEntity<String>`; статус и тело ответа
   лидера (включая `4xx/5xx`) проходят без перепаковки.
-- При неизвестном/недоступном лидере или нестандартном `nodeId` — `LeaderUnavailableException`
-  (`503 + leaderId`); повторный forward после первого hop запрещён в сервисе.
+- `leaderUri(path, queryParams)` строит URI лидера без HTTP-запроса (используется для `307` redirect).
+- При неизвестном/недоступном лидере или нестандартном `nodeId` (когда нет явного `node-urls`) — `LeaderUnavailableException`
+  (`503 + leaderId`).
 - Используется отдельный `clientForwardingRestTemplate` с read-timeout `apply-timeout-ms + 1s`;
   основной Raft RPC `RestTemplate` остаётся с таймаутом `200ms`.
 
 **Ответственность за атомарность/конкурентность:** слой не добавляет новых блокировок и не меняет ядро;
 переходы выполняет `RaftNode` под своим `nodeLock`, а чтения используют согласованные снимки
-`RaftState`. Ожидание apply и сетевой forward выполняются вне `nodeLock`.
+`RaftState`. Ожидание apply выполняется вне `nodeLock`.
+
+**Примечание о контракте:** фактическое поведение (`307` вместо forward, `404` для отсутствующего ключа)
+расходится с `docs/client_openapi.json`; файл контракта не менялся по требованию.
 
 ### `raft.timer.ElectionTimer` (`src/main/java/com/myraft/raft/timer/ElectionTimer.java`)
 **Назначение:** управление таймаутом выборов.
@@ -264,7 +270,7 @@ REST API над сырым логом — этапы 1–4, Spring Boot 3.3.5, J
 - Этап 2 добавил: `entry applied` (INFO, `index`/`lastApplied`, без KV-ключа), `no-op applied` и `apply skipped` (DEBUG), `kv applied index=... key=...` (DEBUG, только в `KvStateMachine`).
 - Этап 3 добавил: `no-op entry appended`, `log entry appended` (follower, батч), `log conflict truncated`, `log mismatch rejected`, `log replicated to ...` (DEBUG), `nextIndex decremented ...` (DEBUG), `commitIndex advanced from=... to=...` (лидер с `term`, follower с `leaderCommit`). MDC выставляется в heartbeat-потоке и async-колбэках; детали по пирам — DEBUG, решения — INFO.
 - Raft-level API добавил: `raw log entry accepted` (index, term), `raw log append responded` (index, term), `client redirected` (leaderId), `raw log read` (count, lastIndex). MDC выставляется в контроллере и повторно в exception-хендлерах.
-- Клиентский API добавил: `client write accepted/applied` (index, term, key), `client write forwarded` (leaderId, nextHops), `client log read` (count, lastIndex), `forwarding request` (method, path, leaderId, hops).
+- Клиентский API добавил: `client write accepted/applied` (index, term, key), `client write redirected` (leaderId, location), `client log read` (count, lastIndex). Forwarding-механизм (`LeaderRequestForwarder`) сохранён и логирует `forwarding request` (method, path, leaderId, hops), но клиентский API его не вызывает.
 
 ## Оставшиеся ограничения реализации
 - Репликация лога, NoOp после избрания, коммит по большинству, клиентский API хэш-таблицы и Raft-level REST API над сырым логом реализованы. Остаются нереализованными: снапшоты, pre-vote, динамическая конфигурация кластера.

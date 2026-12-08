@@ -5,7 +5,6 @@ import com.myraft.api.dto.HashtablePostInput;
 import com.myraft.api.dto.HashtablePostOutput;
 import com.myraft.api.dto.HttpValidationError;
 import com.myraft.api.dto.ValidationError;
-import com.myraft.api.forwarding.ForwardingHeaders;
 import com.myraft.api.forwarding.LeaderUnavailableException;
 import com.myraft.config.RaftProperties;
 import com.myraft.raft.ApplyTimeoutException;
@@ -19,7 +18,6 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -44,10 +42,8 @@ public class ClientApiController {
     }
 
     @PostMapping("/query")
-    public ResponseEntity<String> post(
-            @RequestBody(required = false) HashtablePostInput input,
-            @RequestHeader(value = ForwardingHeaders.HOPS, required = false) String hopsHeader) {
-        return clientApiService.post(input, parseHops(hopsHeader));
+    public ResponseEntity<String> post(@RequestBody(required = false) HashtablePostInput input) {
+        return clientApiService.post(input);
     }
 
     @GetMapping("/query")
@@ -65,6 +61,11 @@ public class ClientApiController {
     public ResponseEntity<HttpValidationError> validation(ClientValidationException e) {
         return ResponseEntity.unprocessableEntity()
                 .body(new HttpValidationError(e.getDetails()));
+    }
+
+    @ExceptionHandler(KeyNotFoundException.class)
+    public ResponseEntity<ApiErrorResponse> keyNotFound(KeyNotFoundException e) {
+        return errorResponse(HttpStatus.NOT_FOUND, e.getMessage(), null);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
@@ -106,17 +107,6 @@ public class ClientApiController {
             return ResponseEntity.status(status).body(new ApiErrorResponse(message, leaderId));
         } finally {
             clearMdc();
-        }
-    }
-
-    private static int parseHops(String header) {
-        if (header == null || header.isBlank()) {
-            return 0;
-        }
-        try {
-            return Math.max(0, Integer.parseInt(header.trim()));
-        } catch (NumberFormatException e) {
-            return 0;
         }
     }
 

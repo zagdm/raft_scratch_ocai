@@ -88,10 +88,11 @@ Content-Type: application/json
 ```
 
 Успешная запись возвращает `200` с пустым телом. Значение может быть любым JSON, включая `null`.
-Запись принимает только лидер и отвечает после коммита и apply; не-лидер пересылает запрос известному
-лидеру. Для ограничения цепочки пересылок используется внутренний заголовок `X-Raft-Forward-Hops`
-(не часть OpenAPI-контракта): допускается не более одной пересылки. Если лидер неизвестен/недоступен
-или лимит исчерпан — `503 {"error":"...","leaderId":"..."}`, таймаут apply — `504`.
+Запись принимает только лидер и отвечает после коммита и apply; не-лидер отвечает `307 Temporary Redirect`
+с `Location` на `POST /query` лидера (механизм HTTP-forwarding в коде сохранён, но клиентским API не используется).
+Для multi-device развёртывания базовые URL узлов можно задать явно через `cluster.node-urls.<nodeId>=http://host:port`;
+без этого используется локальное соглашение `node-N -> localhost:(basePort + N - 1)`.
+Если лидер неизвестен или его URL нельзя вычислить — `503 {"error":"...","leaderId":"..."}`, таймаут apply — `504`.
 
 ```http
 GET /query?key=greeting
@@ -101,7 +102,7 @@ GET /query?key=greeting
 {"key":"greeting","value":"hello"}
 ```
 
-Для отсутствующего ключа возвращается `200` с `"value": null`. `GET /log` отдаёт только
+Для отсутствующего ключа возвращается `404` (`{"error":"key not found: ...","leaderId":null}`). `GET /log` отдаёт только
 пользовательские `PUT`-команды в порядке индекса лога; NoOp и координаты `index`/`term` не включаются:
 
 ```json
@@ -109,6 +110,9 @@ GET /query?key=greeting
 ```
 
 Ошибки валидации приходят в форме FastAPI `HTTPValidationError` (`422` с массивом `detail[]`).
+
+> Примечание: фактическое поведение `POST /query` на не-лидере (`307`) и `GET /query` для отсутствующего ключа (`404`)
+> сейчас расходится с `docs/client_openapi.json`; контрактный файл намеренно не менялся.
 
 ### Примеры через curl (cmd.exe)
 
@@ -125,7 +129,7 @@ curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json
 curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json" -d "{\"key\":\"nothing\",\"value\":null}"
 ```
 
-Чтение по ключу (для отсутствующего ключа вернётся `"value":null`):
+Чтение по ключу (для отсутствующего ключа вернётся `404`):
 
 ```cmd
 curl -sS "http://localhost:18080/query?key=greeting"

@@ -82,6 +82,28 @@ class LeaderRequestForwarderTest {
         server.verify();
     }
 
+    @Test
+    void usesConfiguredNodeUrlInsteadOfLocalhostConvention() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        server.expect(once(), requestTo("http://10.0.0.5:8080/query"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("", MediaType.APPLICATION_JSON));
+
+        RaftState state = new RaftState(new InMemoryRaftStorage());
+        state.setLeaderId("node-1");
+        RaftProperties properties = new RaftProperties();
+        properties.setNodeId("node-2");
+        com.myraft.config.ClusterProperties cluster = new com.myraft.config.ClusterProperties();
+        cluster.setNodeUrls(Map.of("node-1", "http://10.0.0.5:8080/"));
+        LeaderRequestForwarder forwarder = new LeaderRequestForwarder(restTemplate, state, properties, cluster, 18081);
+
+        ResponseEntity<String> response = forwarder.forward(HttpMethod.POST, "/query", Map.of("k", "v"), null, 0);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        server.verify();
+    }
+
     private static LeaderRequestForwarder forwarder(RestTemplate restTemplate, String leaderId,
                                                     String nodeId, int serverPort) {
         RaftState state = new RaftState(new InMemoryRaftStorage());

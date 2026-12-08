@@ -2,7 +2,6 @@ package com.myraft.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.myraft.api.forwarding.ForwardingHeaders;
 import com.myraft.api.forwarding.LeaderRequestForwarder;
 import com.myraft.api.forwarding.LeaderUnavailableException;
 import com.myraft.config.ClusterProperties;
@@ -32,6 +31,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestTemplate;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -89,9 +89,9 @@ class ClientApiTest {
                     .andExpect(content().string(""));
 
             mvc.perform(get("/query").param("key", "missing"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.key").value("missing"))
-                    .andExpect(jsonPath("$.value").value(nullValue()));
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error").value("key not found: missing"))
+                    .andExpect(jsonPath("$.leaderId").value(nullValue()));
 
             mvc.perform(get("/log"))
                     .andExpect(status().isOk())
@@ -198,7 +198,7 @@ class ClientApiTest {
     }
 
     @Test
-    void followerForwardsWriteToLeaderOnce() throws Exception {
+    void followerRedirectsWriteToLeaderWith307() throws Exception {
         try (Cluster cluster = new Cluster(2)) {
             Node leader = cluster.node("node-1");
             Node follower = cluster.node("node-2");
@@ -207,66 +207,27 @@ class ClientApiTest {
             awaitLeaderId(follower, "node-1", "follower must learn the current leader");
 
             long before = follower.state.lastLogIndex();
-            when(follower.forwarder.forward(any(), anyString(), any(), any(), anyInt()))
-                    .thenReturn(ResponseEntity.ok(""));
+            when(follower.forwarder.leaderUri(anyString(), any()))
+                    .thenReturn(URI.create("http://localhost:18080/query"));
 
-            follower.mvc().perform(postQuery("{\"key\":\"forwarded\",\"value\":\"v\"}"))
-                    .andExpect(status().isOk())
+            follower.mvc().perform(postQuery("{\"key\":\"redirected\",\"value\":\"v\"}"))
+                    .andExpect(status().isTemporaryRedirect())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                            .header().string("Location", "http://localhost:18080/query"))
                     .andExpect(content().string(""));
 
-            verify(follower.forwarder).forward(eq(HttpMethod.POST), eq("/query"),
-                    any(), isNull(), eq(1));
-            assertEquals(before, follower.state.lastLogIndex(),
-                    "follower must not append a forwarded write locally");
-        }
-    }
-
-    @Test
-    void forwardLimitStopsSecondHopWithoutChangingContract() throws Exception {
-        try (Cluster cluster = new Cluster(2)) {
-            Node leader = cluster.node("node-1");
-            Node follower = cluster.node("node-2");
-            leader.fireElection();
-            leader.replicate();
-            awaitLeaderId(follower, "node-1", "follower must learn the current leader");
-
-            follower.mvc().perform(postQuery("{\"key\":\"loop\",\"value\":1}")
-                            .header(ForwardingHeaders.HOPS, "1"))
-                    .andExpect(status().isServiceUnavailable())
-                    .andExpect(jsonPath("$.leaderId").value("node-1"))
-                    .andExpect(jsonPath("$.error").value(
-                            org.hamcrest.Matchers.containsString("forward limit exceeded")));
-
+            verify(follower.forwarder).leaderUri(eq("/query"), isNull());
             verify(follower.forwarder, never()).forward(any(), anyString(), any(), any(), anyInt());
+            assertEquals(before, follower.state.lastLogIndex(),
+                    "follower must not append a redirected write locally");
         }
     }
 
     @Test
-    void forwardedErrorStatusAndBodyArePassedThrough() throws Exception {
-        try (Cluster cluster = new Cluster(2)) {
-            Node leader = cluster.node("node-1");
-            Node follower = cluster.node("node-2");
-            leader.fireElection();
-            leader.replicate();
-            awaitLeaderId(follower, "node-1", "follower must learn the current leader");
-
-            String body = "{\"detail\":[{\"loc\":[\"body\",\"key\"],\"msg\":\"Field required\",\"type\":\"missing\"}]}";
-            when(follower.forwarder.forward(any(), anyString(), any(), any(), anyInt()))
-                    .thenReturn(ResponseEntity.unprocessableEntity()
-                            .contentType(APPLICATION_JSON)
-                            .body(body));
-
-            follower.mvc().perform(postQuery("{\"key\":\"k\",\"value\":1}"))
-                    .andExpect(status().isUnprocessableEntity())
-                    .andExpect(jsonPath("$.detail[0].type").value("missing"));
-        }
-    }
-
-    @Test
-    void unavailableLeaderMapsTo503WithoutRetry() throws Exception {
+    void unknownLeaderRedirectMapsTo503() throws Exception {
         try (Cluster cluster = new Cluster(1)) {
             Node node = cluster.node("node-1");
-            when(node.forwarder.forward(any(), anyString(), any(), any(), anyInt()))
+            when(node.forwarder.leaderUri(anyString(), any()))
                     .thenThrow(new LeaderUnavailableException("leader is unknown", null));
 
             node.mvc().perform(postQuery("{\"key\":\"k\",\"value\":1}"))
@@ -274,7 +235,8 @@ class ClientApiTest {
                     .andExpect(jsonPath("$.leaderId").value(nullValue()))
                     .andExpect(jsonPath("$.error").value("leader is unknown"));
 
-            verify(node.forwarder).forward(any(), anyString(), any(), any(), anyInt());
+            verify(node.forwarder).leaderUri(anyString(), any());
+            verify(node.forwarder, never()).forward(any(), anyString(), any(), any(), anyInt());
         }
     }
 

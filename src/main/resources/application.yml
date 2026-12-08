@@ -1,5 +1,6 @@
 server:
   port: 8080
+  address: 0.0.0.0
 
 spring:
   main:
@@ -18,3 +19,7 @@ raft:
 
 cluster:
   peers: []
+  # Для redirect/forwarding на лидера на разных устройствах можно задать явные URL:
+  # node-urls:
+  #   node-1: http://10.0.0.1:8080
+  #   node-2: http://10.0.0.2:8081

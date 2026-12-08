@@ -1,9 +1,11 @@
 package com.myraft.api.forwarding;
 
+import com.myraft.config.ClusterProperties;
 import com.myraft.config.RaftProperties;
 import com.myraft.raft.model.RaftState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
@@ -21,6 +23,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,17 +43,27 @@ public class LeaderRequestForwarder {
     private final RestTemplate restTemplate;
     private final RaftState raftState;
     private final RaftProperties raftProperties;
+    private final ClusterProperties clusterProperties;
     private final int serverPort;
 
+    @Autowired
     public LeaderRequestForwarder(
             @Qualifier("clientForwardingRestTemplate") RestTemplate restTemplate,
             RaftState raftState,
             RaftProperties raftProperties,
+            ClusterProperties clusterProperties,
             @Value("${server.port:8080}") int serverPort) {
         this.restTemplate = restTemplate;
         this.raftState = raftState;
         this.raftProperties = raftProperties;
+        this.clusterProperties = clusterProperties;
         this.serverPort = serverPort;
+    }
+
+    /** Backward-compatible constructor for tests/local wiring without node URL map. */
+    public LeaderRequestForwarder(RestTemplate restTemplate, RaftState raftState,
+                                  RaftProperties raftProperties, int serverPort) {
+        this(restTemplate, raftState, raftProperties, new ClusterProperties(), serverPort);
     }
 
     /**
@@ -87,6 +100,12 @@ public class LeaderRequestForwarder {
         }
     }
 
+    /** URI запроса на текущем лидере (для redirect, без выполнения HTTP-запроса). */
+    public URI leaderUri(String path, MultiValueMap<String, String> queryParams) {
+        String leaderId = raftState.snapshot().leaderId();
+        return buildUri(leaderBaseUrl(leaderId), path, queryParams);
+    }
+
     private ResponseEntity<String> copyResponse(HttpStatusCode status, String body) {
         return ResponseEntity.status(status)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -109,6 +128,12 @@ public class LeaderRequestForwarder {
         if (leaderId.equals(currentNodeId)) {
             throw new LeaderUnavailableException(
                     "leader is the current node but role is not leader", leaderId);
+        }
+
+        Map<String, String> nodeUrls = clusterProperties == null ? Map.of() : clusterProperties.getNodeUrls();
+        String configured = nodeUrls.get(leaderId);
+        if (configured != null && !configured.isBlank()) {
+            return configured.endsWith("/") ? configured.substring(0, configured.length() - 1) : configured;
         }
 
         int currentIndex = parseNodeIndex(currentNodeId, leaderId);
