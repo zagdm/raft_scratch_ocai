@@ -77,6 +77,8 @@ public class ClientApiService {
             }
 
             long index = raftNode.appendUserCommand(new PutCommand(validated.key(), validated.value()));
+            // RaftNode.appendUserCommand() выставляет/очищает MDC внутри себя.
+            updateMdc(raftState.snapshot());
             if (index < 0) {
                 // Лидерство могло измениться между snapshot и append под nodeLock.
                 RaftStateSnapshot after = raftState.snapshot();
@@ -89,6 +91,7 @@ public class ClientApiService {
             int term = raftState.logSnapshot().termAt(index);
             log.info("client write accepted index={} term={} key={}", index, term, validated.key());
             raftNode.awaitApplied(index, applyTimeoutMs);
+            updateMdc(raftState.snapshot());
             log.info("client write applied index={} term={} key={}", index, term, validated.key());
             return ResponseEntity.ok(new HashtableWriteOutput(index));
         } finally {
