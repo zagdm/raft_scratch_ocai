@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.myraft.api.dto.HashtablePostInput;
 import com.myraft.api.dto.HashtablePostOutput;
+import com.myraft.api.dto.HashtableWriteOutput;
 import com.myraft.api.dto.ValidationError;
 import com.myraft.api.forwarding.LeaderRequestForwarder;
 import com.myraft.api.forwarding.LeaderUnavailableException;
@@ -66,11 +67,11 @@ public class ClientApiService {
      * Записывает значение в хэш-таблицу. На лидере ждёт commit+apply, иначе
      * отвечает 307 redirect на лидера.
      */
-    public ResponseEntity<String> post(HashtablePostInput input) {
-        ValidatedInput validated = validateInput(input);
+    public ResponseEntity<?> post(HashtablePostInput input) {
         RaftStateSnapshot snapshot = raftState.snapshot();
         updateMdc(snapshot);
         try {
+            ValidatedInput validated = validateInput(input);
             if (snapshot.role() != NodeRole.LEADER) {
                 return redirectToLeader(snapshot.leaderId());
             }
@@ -80,7 +81,7 @@ public class ClientApiService {
                 // Лидерство могло измениться между snapshot и append под nodeLock.
                 RaftStateSnapshot after = raftState.snapshot();
                 if (after.role() == NodeRole.LEADER) {
-                    throw new LeaderUnavailableException("leadership changed during append", after.leaderId());
+                    throw new LeaderUnavailableException("leader_unknown", after.leaderId());
                 }
                 return redirectToLeader(after.leaderId());
             }
@@ -89,7 +90,7 @@ public class ClientApiService {
             log.info("client write accepted index={} term={} key={}", index, term, validated.key());
             raftNode.awaitApplied(index, applyTimeoutMs);
             log.info("client write applied index={} term={} key={}", index, term, validated.key());
-            return ResponseEntity.ok().build();
+            return ResponseEntity.ok(new HashtableWriteOutput(index));
         } finally {
             clearMdc();
         }
@@ -100,6 +101,7 @@ public class ClientApiService {
         RaftStateSnapshot snapshot = raftState.snapshot();
         updateMdc(snapshot);
         try {
+            requireReadReady(snapshot);
             String validatedKey = validateQueryKey(key);
             if (!kvStateMachine.contains(validatedKey)) {
                 throw new KeyNotFoundException(validatedKey);
@@ -115,6 +117,7 @@ public class ClientApiService {
         RaftStateSnapshot stateSnapshot = raftState.snapshot();
         updateMdc(stateSnapshot);
         try {
+            requireReadReady(stateSnapshot);
             RaftLog snapshot = raftState.logSnapshot();
             List<HashtablePostOutput> result = new ArrayList<>();
             for (LogEntry entry : snapshot.entries()) {
@@ -130,7 +133,17 @@ public class ClientApiService {
         }
     }
 
-    private ResponseEntity<String> redirectToLeader(String leaderId) {
+    /**
+     * Follower отдаёт локальные чтения только после применения до известного leaderCommit.
+     * До этого возвращаем 503 leader_unknown, чтобы не раздавать stale/пустое состояние после рестарта.
+     */
+    private void requireReadReady(RaftStateSnapshot snapshot) {
+        if (!raftNode.canServeClientRead()) {
+            throw new LeaderUnavailableException("leader_unknown", snapshot.leaderId());
+        }
+    }
+
+    private ResponseEntity<?> redirectToLeader(String leaderId) {
         URI location = forwarder.leaderUri("/query", null);
         log.info("client write redirected leaderId={} location={}", leaderId, location);
         return ResponseEntity.status(HttpStatus.TEMPORARY_REDIRECT).location(location).build();

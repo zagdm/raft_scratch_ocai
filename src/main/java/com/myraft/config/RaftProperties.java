@@ -8,6 +8,8 @@ public class RaftProperties {
     private int electionTimeoutMinMs = 150;
     private int electionTimeoutMaxMs = 300;
     private int heartbeatIntervalMs = 50;
+    /** Максимум записей лога в одном AppendEntries/heartbeat (>=1). */
+    private int replicationBatchSize = 100;
     private String storagePath = "data/raft-state.json";
 
     public String getNodeId() {
@@ -48,5 +50,13 @@ public class RaftProperties {
 
     public void setHeartbeatIntervalMs(int heartbeatIntervalMs) {
         this.heartbeatIntervalMs = heartbeatIntervalMs;
+    }
+
+    public int getReplicationBatchSize() {
+        return replicationBatchSize;
+    }
+
+    public void setReplicationBatchSize(int replicationBatchSize) {
+        this.replicationBatchSize = replicationBatchSize;
     }
 }

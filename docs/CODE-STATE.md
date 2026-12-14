@@ -9,11 +9,11 @@ REST API над сырым логом — этапы 1–4, Spring Boot 3.3.5, J
 ## Стек и структура
 - Java 21, Spring Boot 3.3.5, Maven (`spring-boot-starter-web`, `spring-boot-configuration-processor`, `spring-boot-starter-test`).
 - Основные пакеты: `api`, `api.forwarding`, `api.dto`, `config`, `raft.model`, `raft.fsm`, `raft.fsm.kv`, `raft.rpc`, `raft.rpc.dto`, `raft.storage`, `raft.timer`, `raft` (`RaftNode`).
-- Конфигурация (`application.yml`, по умолчанию): `raft.election-timeout-min-ms=500`, `raft.election-timeout-max-ms=700`, `raft.heartbeat-interval-ms=200`, `raft.storage-path=data/raft-state.json`, `raft.client.apply-timeout-ms=5000`, Raft RPC `RestTemplate` connect/read `200ms`; отдельный forward-`RestTemplate` — read-timeout `apply-timeout-ms + 1s`.
-- Тесты: `mvn test` — 76 тестов, BUILD SUCCESS (19 классов): `MyRaftApplicationTests` (`@SpringBootTest` contextLoads), `StatusResponseJsonTest`, `api.RawRaftLogApiTest`, `api.ClientApiTest`, `api.forwarding.LeaderRequestForwarderTest`, `RaftElectionTest`, `RaftNodeElectionTest`, `RaftStateAtomicityTest`, `raft.RaftNodeApplyTest`, `raft.RaftReplicationTest`, `raft.rpc.RaftRpcOutcomeTest`, `raft.rpc.RaftRpcServiceAtomicityTest`, `FileRaftStorageTest`, `raft.storage.FileRaftStorageRestartTest`, `raft.model.RaftLogTest`, `raft.model.RaftCommandJsonTest`, `raft.fsm.kv.KvStateMachineTest`, `raft.rpc.RaftVoteFreshnessTest`, `raft.rpc.dto.RaftDtoJsonTest`.
+- Конфигурация (`application.yml`, по умолчанию): `raft.election-timeout-min-ms=500`, `raft.election-timeout-max-ms=700`, `raft.heartbeat-interval-ms=200`, `raft.replication-batch-size=100`, `raft.storage-path=data/raft-state.json`, `raft.client.apply-timeout-ms=5000`, Raft RPC `RestTemplate` connect/read `200ms`; отдельный forward-`RestTemplate` — read-timeout `apply-timeout-ms + 1s`.
+- Тесты: `mvn test` — 78 тестов, BUILD SUCCESS (19 классов): `MyRaftApplicationTests` (`@SpringBootTest` contextLoads), `StatusResponseJsonTest`, `api.RawRaftLogApiTest`, `api.ClientApiTest`, `api.forwarding.LeaderRequestForwarderTest`, `RaftElectionTest`, `RaftNodeElectionTest`, `RaftStateAtomicityTest`, `raft.RaftNodeApplyTest`, `raft.RaftReplicationTest`, `raft.rpc.RaftRpcOutcomeTest`, `raft.rpc.RaftRpcServiceAtomicityTest`, `FileRaftStorageTest`, `raft.storage.FileRaftStorageRestartTest`, `raft.model.RaftLogTest`, `raft.model.RaftCommandJsonTest`, `raft.fsm.kv.KvStateMachineTest`, `raft.rpc.RaftVoteFreshnessTest`, `raft.rpc.dto.RaftDtoJsonTest`.
 - Тесты отказоустойчивости: `RaftReplicationTest` расширен сценариями гибели лидера/фолловера и перезапуска узла поверх того же `RaftStorage`; `FileRaftStorageRestartTest` проверяет восстановление term/vote/лога и сброс volatile-полей.
 - Тесты Raft-level API: `RawRaftLogApiTest` проверяет запись сырого payload и получение прозрачного `result`, `503` с лидером и без лидера, `400` на неизвестный тип/`NOOP`, `504` apply-timeout с догоном после рестарта, `GET /raft/log` без NoOp после смены лидера/рестарта и round-trip JSON-типов. Production-код не затрагивается.
-- Тесты клиентского API: `ClientApiTest` проверяет `/query`, `/log`, FastAPI `422`, `307` redirect, absent-key `404` и apply-timeout в in-memory кластере; `LeaderRequestForwarderTest` — URL лидера, заголовок hops, pass-through ответа и разрешение лидера через `cluster.node-urls`.
+- Тесты клиентского API: `ClientApiTest` проверяет `/query`, `/log` (последнее значение на ключ), FastAPI `422`, `307` redirect, absent-key `404` и apply-timeout в in-memory кластере; `LeaderRequestForwarderTest` — URL лидера, заголовок hops, pass-through ответа и разрешение лидера через `cluster.node-urls`.
 
 ## Контракты ключевых классов
 
@@ -86,7 +86,7 @@ REST API над сырым логом — этапы 1–4, Spring Boot 3.3.5, J
 - `appendUserCommand(Command): long` (этап 3, без REST): только на лидере дописывает `UserCommand` текущего терма, вызывает `maybeCommitLocked()`; возвращает индекс или `-1`, если узел не лидер.
 - `maybeCommitLocked()` (этап 3): перебирает `n` от `lastIndex` до `commitIndex + 1`, коммит только при `log[n].term == currentTerm` и `1 + count(matchIndex[peer] >= n) >= majority`; старые термы коммитятся косвенно через запись текущего терма. Рост `commitIndex` логируется и запускает apply.
 - `startHeartbeatsLocked()/stopHeartbeatsLocked()`: управляют единичной задачей в `raft-heartbeat` (`scheduleWithFixedDelay`, интервал `heartbeatIntervalMs`); вызываются только под `nodeLock`.
-- `sendAppendEntries()` (этап 3; заменил `sendHeartbeats`): под `nodeLock` проверяет (5) лидерство/терм, для каждого пира строит `ReplicationTarget` с персональным `prevLogIndex = nextIndex - 1`, `prevLogTerm`, срезом `entries` от `prevLogIndex` до конца лога и общим `leaderCommit`; одну строку `AppendEntries sent` пишет на раунд. Все HTTP-вызовы — **вне `nodeLock`**.
+- `sendAppendEntries()` (этап 3; заменил `sendHeartbeats`): под `nodeLock` проверяет (5) лидерство/терм, для каждого пира строит `ReplicationTarget` с персональным `prevLogIndex = nextIndex - 1`, `prevLogTerm`, срезом `entries` от `prevLogIndex` до конца лога, но не более `raft.replication-batch-size` записей, и общим `leaderCommit`; остаток догоняется следующими раундами; одну строку `AppendEntries sent` пишет на раунд. Все HTTP-вызовы — **вне `nodeLock`**.
 - `handleAppendEntriesResponse(target, resp)` (этап 3): step-down при `resp.term > currentTerm` имеет приоритет; затем проверка (5) (роль, терм отправки). На успех `matchIndex = min(resp.lastIndex, sentLastIndex)` (монотонно), `nextIndex = max(oldNext, max(match, sentLastIndex) + 1)` и `maybeCommitLocked()`. На отказ — `conflictBasedNextIndex`: по `conflictTerm` (последний индекс этого терма в логе лидера + 1, либо `conflictIndex` пира), иначе `conflictIndex`, иначе `currentNext - 1`; индекс никогда не увеличивается.
 - `replicateNow()`: внеочередной раунд репликации (для тестов/принудительной репликации), тот же путь `sendAppendEntries()` без захвата лока на время сети.
 - `shutdown()` (`@PreDestroy`): под `nodeLock` останавливает таймер, heartbeats и `heartbeatScheduler`.
@@ -204,7 +204,8 @@ REST API над сырым логом — этапы 1–4, Spring Boot 3.3.5, J
   или `504` (apply timeout).
 - `GET /query?key=...` — локальное чтение `KvStateMachine`; отсутствующий ключ → `404 {error, leaderId}`,
   невалидный/отсутствующий параметр → `422`.
-- `GET /log` — `PutCommand` в порядке индекса лога в виде `{key,value}`, без `index/term` и без NoOp.
+- `GET /log` — все пользовательские `PUT` в порядке индекса лога в виде `{key,value}` (включая повторные записи по ключу), без
+  `index/term` и NoOp.
 - MDC `nodeId/term/role` для обычных обработчиков выставляется/очищается в `ClientApiService`; error handlers
   контроллера выставляют MDC сами.
 

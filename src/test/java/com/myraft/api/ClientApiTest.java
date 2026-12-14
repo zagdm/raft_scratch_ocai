@@ -77,7 +77,7 @@ class ClientApiTest {
 
             mvc.perform(postQuery("{\"key\":\"k\",\"value\":\"v\"}"))
                     .andExpect(status().isOk())
-                    .andExpect(content().string(""));
+                    .andExpect(jsonPath("$.leader_log_index").isNumber());
 
             mvc.perform(get("/query").param("key", "k"))
                     .andExpect(status().isOk())
@@ -86,12 +86,12 @@ class ClientApiTest {
 
             mvc.perform(postQuery("{\"key\":\"obj\",\"value\":{\"n\":1}}"))
                     .andExpect(status().isOk())
-                    .andExpect(content().string(""));
+                    .andExpect(jsonPath("$.leader_log_index").isNumber());
 
             mvc.perform(get("/query").param("key", "missing"))
                     .andExpect(status().isNotFound())
-                    .andExpect(jsonPath("$.error").value("key not found: missing"))
-                    .andExpect(jsonPath("$.leaderId").value(nullValue()));
+                    .andExpect(jsonPath("$.error").value("not_found"))
+                    .andExpect(jsonPath("$.leaderId").doesNotExist());
 
             mvc.perform(get("/log"))
                     .andExpect(status().isOk())
@@ -101,6 +101,81 @@ class ClientApiTest {
                     .andExpect(jsonPath("$[0].index").doesNotExist())
                     .andExpect(jsonPath("$[1].key").value("obj"))
                     .andExpect(jsonPath("$[1].value.n").value(1));
+        }
+    }
+
+    @Test
+    void clientLogShowsAllPosts() throws Exception {
+        try (Cluster cluster = new Cluster(1)) {
+            Node node = cluster.node("node-1");
+            node.fireElection();
+            MockMvc mvc = node.mvc();
+
+            mvc.perform(postQuery("{\"key\":\"a\",\"value\":1}")).andExpect(status().isOk());
+            mvc.perform(postQuery("{\"key\":\"b\",\"value\":2}")).andExpect(status().isOk());
+            mvc.perform(postQuery("{\"key\":\"a\",\"value\":3}")).andExpect(status().isOk());
+
+            mvc.perform(get("/log"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(3)))
+                    .andExpect(jsonPath("$[0].key").value("a"))
+                    .andExpect(jsonPath("$[0].value").value(1))
+                    .andExpect(jsonPath("$[1].key").value("b"))
+                    .andExpect(jsonPath("$[1].value").value(2))
+                    .andExpect(jsonPath("$[2].key").value("a"))
+                    .andExpect(jsonPath("$[2].value").value(3));
+        }
+    }
+
+    @Test
+    void followerGetIsNotReadyUntilCaughtUpToLeaderCommit() throws Exception {
+        try (Cluster cluster = new Cluster(3)) {
+            Node leader = cluster.node("node-1");
+            Node follower = cluster.node("node-2");
+
+            // Изолируем follower до выборов: он не получит RequestVote/AppendEntries.
+            cluster.disconnect("node-2");
+
+            leader.fireElection();
+            await(() -> leader.state.getRole() == NodeRole.LEADER, "leader elected");
+
+            // POST ждёт commit+apply; репликация к node-3 нужна, чтобы лидер получил большинство.
+            CompletableFuture<MvcResult> post = CompletableFuture.supplyAsync(
+                    () -> {
+                        try {
+                            return leader.mvc().perform(postQuery("{\"key\":\"k\",\"value\":\"v\"}")).andReturn();
+                        } catch (Exception e) {
+                            throw new RuntimeException(e);
+                        }
+                    });
+            await(() -> leader.state.lastLogIndex() >= 2, "leader appended NoOp + user entry");
+            leader.replicate(); // реплицируем на node-3, node-2 всё ещё offline
+            MvcResult postResult = post.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(200, postResult.getResponse().getStatus(), postResult.getResponse().getContentAsString());
+
+            // node-2 не получал AppendEntries => knownLeaderCommit неизвестен.
+            cluster.connect("node-2");
+            MvcResult getResult = follower.mvc().perform(get("/query").param("key", "k")).andReturn();
+            assertApiError(getResult, 503, "leader_unknown", null);
+
+            MvcResult logResult = follower.mvc().perform(get("/log")).andReturn();
+            assertApiError(logResult, 503, "leader_unknown", null);
+
+            // После репликации follower догоняет leaderCommit и становится ready.
+            leader.replicate();
+            leader.replicate();
+            await(() -> follower.state.getLastApplied() >= leader.state.getCommitIndex(),
+                    "follower caught up and applied");
+
+            follower.mvc().perform(get("/query").param("key", "k"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.key").value("k"))
+                    .andExpect(jsonPath("$.value").value("v"));
+
+            follower.mvc().perform(get("/log"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)))
+                    .andExpect(jsonPath("$[0].key").value("k"));
         }
     }
 
@@ -232,8 +307,7 @@ class ClientApiTest {
 
             node.mvc().perform(postQuery("{\"key\":\"k\",\"value\":1}"))
                     .andExpect(status().isServiceUnavailable())
-                    .andExpect(jsonPath("$.leaderId").value(nullValue()))
-                    .andExpect(jsonPath("$.error").value("leader is unknown"));
+                    .andExpect(jsonPath("$.error").value("leader_unknown"));
 
             verify(node.forwarder).leaderUri(anyString(), any());
             verify(node.forwarder, never()).forward(any(), anyString(), any(), any(), anyInt());
@@ -241,7 +315,7 @@ class ClientApiTest {
     }
 
     @Test
-    void applyTimeoutReturns504AndEntryStaysInClientLog() throws Exception {
+    void applyTimeoutReturns503AndEntryStaysInClientLog() throws Exception {
         try (Cluster cluster = new Cluster(3, 100)) {
             Node leader = cluster.node("node-1");
             Node follower = cluster.node("node-2");
@@ -259,7 +333,7 @@ class ClientApiTest {
 
             MvcResult result = leader.mvc().perform(postQuery("{\"key\":\"pending\",\"value\":\"v\"}"))
                     .andReturn();
-            assertApiError(result, 504, "apply timeout", null);
+            assertApiError(result, 503, "apply_timeout", null);
 
             assertEquals(1, leader.state.getCommitIndex(), "entry must stay uncommitted without quorum");
             leader.mvc().perform(get("/log"))
@@ -288,7 +362,7 @@ class ClientApiTest {
         JsonNode body = new ObjectMapper().readTree(response.getContentAsString());
         assertTrue(body.path("error").asText().contains(errorContains), body.toString());
         if (leaderId == null) {
-            assertTrue(body.path("leaderId").isNull(), body.toString());
+            assertTrue(body.path("leaderId").isMissingNode() || body.path("leaderId").isNull(), body.toString());
         } else {
             assertEquals(leaderId, body.path("leaderId").asText(), body.toString());
         }
@@ -393,6 +467,14 @@ class ClientApiTest {
             node.node.shutdown();
             offline.add(id);
             stopped.add(node);
+        }
+
+        private void disconnect(String id) {
+            offline.add(id);
+        }
+
+        private void connect(String id) {
+            offline.remove(id);
         }
 
         @Override

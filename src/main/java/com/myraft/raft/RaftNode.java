@@ -70,6 +70,13 @@ public class RaftNode {
     private final Map<Long, CompletableFuture<ApplyResult<?>>> pendingApplies = new HashMap<>();
 
     /**
+     * Последний {@code leaderCommit}, полученный от текущего лидера в принятом
+     * AppendEntries. {@code -1} = валидного контакта с лидером после старта ещё не было.
+     * Используется readiness-gate для локальных чтений (защита от stale follower после рестарта).
+     */
+    private long knownLeaderCommit = -1;
+
+    /**
      * Состояние репликации лидера: только под {@link #nodeLock}, сбрасывается при
      * потере лидерства и инициализируется заново при каждом переходе в LEADER.
      */
@@ -247,6 +254,9 @@ public class RaftNode {
                 event = AppendEntriesEvent.ACCEPTED_IDEMPOTENT;
             }
 
+            // Принятый AppendEntries от текущего лидера подтверждает его leaderCommit.
+            knownLeaderCommit = request.getLeaderCommit();
+
             RaftStateSnapshot after = raftState.snapshot();
             return new AppendEntriesOutcome(event, new StateTransition(before, after),
                     new AppendEntriesOutcome.Details(mutation.appended(), mutation.truncated(),
@@ -389,6 +399,25 @@ public class RaftNode {
     private void cancelAwait(long index, CompletableFuture<?> future) {
         synchronized (nodeLock) {
             pendingApplies.remove(index, future);
+        }
+    }
+
+    /**
+     * Readiness-gate для локальных клиентских чтений.
+     * <p>
+     * Лидер всегда готов. Follower готов только после принятого AppendEntries от лидера,
+     * когда его {@code lastApplied} догнал известный {@code leaderCommit} (защита от stale
+     * чтений сразу после рестарта/догонки).
+     */
+    public boolean canServeClientRead() {
+        synchronized (nodeLock) {
+            if (raftState.getRole() == NodeRole.LEADER) {
+                return true;
+            }
+            if (raftState.getRole() != NodeRole.FOLLOWER) {
+                return false;
+            }
+            return knownLeaderCommit >= 0 && raftState.getLastApplied() >= knownLeaderCommit;
         }
     }
 
@@ -692,13 +721,16 @@ public class RaftNode {
             RaftLog currentLog = raftState.logSnapshot();
             long leaderCommit = raftState.getCommitIndex();
             int sendTerm = snapshot.currentTerm();
+            int batchSize = Math.max(1, raftProperties.getReplicationBatchSize());
             for (String peer : rpcClient.getPeers()) {
                 long next = Math.min(nextIndex.getOrDefault(peer, currentLog.lastIndex() + 1),
                         currentLog.lastIndex() + 1);
                 long prevLogIndex = next - 1;
                 int prevLogTerm = currentLog.termAt(prevLogIndex);
+                // Ограничиваем размер AppendEntries; остаток уйдёт следующими heartbeat/раундами.
+                long entriesEndExclusive = Math.min(currentLog.lastIndex(), next - 1 + batchSize);
                 List<LogEntry> entries = currentLog.entries().subList(
-                        (int) prevLogIndex, (int) currentLog.lastIndex());
+                        (int) prevLogIndex, (int) entriesEndExclusive);
                 targets.add(new ReplicationTarget(peer, sendTerm, prevLogIndex, prevLogTerm,
                         entries, leaderCommit));
             }

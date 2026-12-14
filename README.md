@@ -87,12 +87,14 @@ Content-Type: application/json
 {"key":"greeting","value":"hello"}
 ```
 
-Успешная запись возвращает `200` с пустым телом. Значение может быть любым JSON, включая `null`.
+Успешная запись возвращает `200` с телом `{"leader_log_index": <index>}`. Значение может быть любым JSON, включая `null`.
 Запись принимает только лидер и отвечает после коммита и apply; не-лидер отвечает `307 Temporary Redirect`
 с `Location` на `POST /query` лидера (механизм HTTP-forwarding в коде сохранён, но клиентским API не используется).
 Для multi-device развёртывания базовые URL узлов можно задать явно через `cluster.node-urls.<nodeId>=http://host:port`;
 без этого используется локальное соглашение `node-N -> localhost:(basePort + N - 1)`.
-Если лидер неизвестен или его URL нельзя вычислить — `503 {"error":"...","leaderId":"..."}`, таймаут apply — `504`.
+При этом `server.address` должен оставаться bind-адресом (`0.0.0.0`, чтобы слушать на нужных интерфейсах);
+не используй его как "адрес лидера" для redirect. Реальные адреса пиров задаются в `cluster.peers`.
+Если лидер неизвестен — `503 {"error":"leader_unknown"}`, таймаут apply — `503 {"error":"apply_timeout"}`.
 
 ```http
 GET /query?key=greeting
@@ -102,8 +104,9 @@ GET /query?key=greeting
 {"key":"greeting","value":"hello"}
 ```
 
-Для отсутствующего ключа возвращается `404` (`{"error":"key not found: ...","leaderId":null}`). `GET /log` отдаёт только
-пользовательские `PUT`-команды в порядке индекса лога; NoOp и координаты `index`/`term` не включаются:
+Для отсутствующего ключа возвращается `404` (`{"error":"not_found"}`). `GET /log` отдаёт все пользовательские
+`PUT`-команды в порядке индекса лога (включая повторные записи по одному ключу); NoOp и координаты `index`/`term`
+не включаются:
 
 ```json
 [{"key":"greeting","value":"hello"}]
@@ -111,8 +114,7 @@ GET /query?key=greeting
 
 Ошибки валидации приходят в форме FastAPI `HTTPValidationError` (`422` с массивом `detail[]`).
 
-> Примечание: фактическое поведение `POST /query` на не-лидере (`307`) и `GET /query` для отсутствующего ключа (`404`)
-> сейчас расходится с `docs/client_openapi.json`; контрактный файл намеренно не менялся.
+> Примечание: `POST/GET /query` приведены к новой спецификации `docs/openapi_lock.json` (для query). Endpoints `/cas`, `/lock`, `/release` из новой спеки пока не реализованы.
 
 ### Примеры через curl (cmd.exe)
 
@@ -236,3 +238,4 @@ mvn test    # 77 тестов в 19 классах, BUILD SUCCESS
 - `start-cluster.cmd` вызывает `start-node.cmd` в цикле
 - Через флаг `--jvm` можно передавать любые JVM-параметры в запуск
 - Таймауты (`application.yml`): heartbeat — 200 мс, election — 500–700 мс, ожидание apply — 5000 мс
+- Репликация (`application.yml`): не более `raft.replication-batch-size: 100` записей лога в одном `AppendEntries`/heartbeat; остаток догоняется следующими раундами

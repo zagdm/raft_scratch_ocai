@@ -1,5 +1,7 @@
 server:
   port: 8080
+  # Bind-адрес (на каком интерфейсе слушать). Для доступа с других устройств оставляй 0.0.0.0.
+  # НЕ ставь сюда "публичный" адрес для redirect: redirect берётся из cluster.node-urls.
   address: 0.0.0.0
 
 spring:
@@ -13,13 +15,17 @@ raft:
   election-timeout-min-ms: 500
   election-timeout-max-ms: 700
   heartbeat-interval-ms: 200
+  # Максимум записей лога в одном AppendEntries/heartbeat.
+  replication-batch-size: 100
   storage-path: data/raft-state.json
   client:
     apply-timeout-ms: 5000
 
 cluster:
   peers: []
-  # Для redirect/forwarding на лидера на разных устройствах можно задать явные URL:
+  # Для multi-device: peers должны быть реальными URL других узлов (не localhost),
+  # а node-urls — адреса, которые клиент должен использовать для redirect на лидера.
+  # server.address при этом оставь 0.0.0.0 (bind), иначе узел может перестать слушать localhost/нужный интерфейс.
   # node-urls:
   #   node-1: http://10.0.0.1:8080
   #   node-2: http://10.0.0.2:8081

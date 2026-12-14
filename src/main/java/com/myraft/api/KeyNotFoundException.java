@@ -5,7 +5,7 @@ public class KeyNotFoundException extends RuntimeException {
     private final String key;
 
     public KeyNotFoundException(String key) {
-        super("key not found: " + key);
+        super("not_found");
         this.key = key;
     }
 

@@ -3,7 +3,7 @@
 Актуально для текущего состояния: Raft с выборами лидера, репликацией лога, коммитом по большинству,
 клиентский API хэш-таблицы и Raft-level REST API над сырым логом; Java 21 / Spring Boot 3.3.5.
 
-Все проверки в этом файле — Maven-тесты: `mvn test` — **76/76, BUILD SUCCESS** (19 классов).
+Все проверки в этом файле — Maven-тесты: `mvn test` — **78/78, BUILD SUCCESS** (19 классов).
 Тесты не запускают реальные JVM, `.cmd`-скрипты, JAR и не слушают фиксированные порты.
 
 ## Как запускать
@@ -40,13 +40,13 @@ Maven в PATH отсутствует; на этой машине использ�
 | `MyRaftApplicationTests` | 1 | загрузка Spring-контекста приложения |
 | `api.StatusResponseJsonTest` | 1 | JSON `GET /status`, свойство `isLeader` |
 | `api.RawRaftLogApiTest` | 8 | `POST /raft/log` с сырым payload → `{index, term, result}`: непрозрачный результат KV (`previousValue`/`value`), JSON `null`, `503` с `leaderId` с фолловера и `leaderId=null` без лидера, `400` на неизвестный `type`/`NOOP`, `504` apply-timeout с догоном после рестарта; `GET /raft/log` с `payload` без NoOp после смены лидера/рестарта; round-trip JSON-типов |
-| `api.ClientApiTest` | 6 | клиентские `/query` и `/log`: запись с пустым `200`, чтение, все JSON-типы и `null`, отсутствующий ключ `404`, пользовательский лог без NoOp/координат, FastAPI `422`, `307` redirect на лидера (без forward), `503` при неизвестном лидере, `504` apply-timeout |
+| `api.ClientApiTest` | 7 | клиентские `/query` и `/log`: запись с `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, отсутствующий ключ `404 {"error":"not_found"}`, `/log` отдаёт все пользовательские PUT в порядке лога без NoOp/координат, FastAPI `422`, `307` redirect на лидера (без forward), `503 leader_unknown`, `503 apply_timeout` |
 | `api.forwarding.LeaderRequestForwarderTest` | 4 | пересылка на вычисленный URL лидера, заголовок `X-Raft-Forward-Hops`, неизменённый статус/тело ответа лидера и ошибка при неизвестном лидере (механизм сохранён) |
 | `raft.RaftElectionTest` | 3 | начальное состояние FOLLOWER, персистентность term/vote, восстановление состояния из storage |
 | `raft.RaftNodeElectionTest` | 1 | одиночный узел становится лидером без пиров |
 | `raft.RaftStateAtomicityTest` | 4 | монотонность `updateTermAndVote`, выборы и self-vote, запись лога вместе с term/vote, ровно один голос в терме при конкуренции |
 | `raft.RaftNodeApplyTest` | 4 | apply только закоммиченных записей, пропуск NoOp, идемпотентность, ошибка apply не двигает `lastApplied`, монотонность/ограничение `commitIndex` |
-| `raft.RaftReplicationTest` | 7 | NoOp и коммит кворумом, отказ по `prevLog*` и truncate хвоста, запись старого терма не коммитится, перевыборы сходятся, `conflictTerm/conflictIndex`, гибель лидера/фолловера и догон лога после рестарта |
+| `raft.RaftReplicationTest` | 8 | NoOp и коммит кворумом, отказ по `prevLog*` и truncate хвоста, запись старого терма не коммитится, перевыборы сходятся, `conflictTerm/conflictIndex`, гибель лидера/фолловера и догон лога после рестарта, ограничение размера `AppendEntries` (`raft.replication-batch-size`) |
 | `raft.model.RaftLogTest` | 5 | пустой лог, неизменяемость append, truncate, сравнение «свежести» по §5.4.1, отказ от несплошных индексов |
 | `raft.model.RaftCommandJsonTest` | 5 | JSON round-trip конверта `USER`/`NOOP`, отказ неизвестных типов и старого формата этапа 1 |
 | `raft.fsm.kv.KvStateMachineTest` | 5 | PUT/GET и `previousValue`, все JSON-типы, `null` → `NullNode`, детерминизм, отказ неизвестной команды |
@@ -57,7 +57,7 @@ Maven в PATH отсутствует; на этой машине использ�
 | `raft.storage.FileRaftStorageTest` | 5 | запись/чтение файла, перезапись, лог вместе с term/vote, fail-fast на отсутствии/старом/неизвестном `formatVersion` |
 | `raft.storage.FileRaftStorageRestartTest` | 1 | рестарт: term/vote/лог и `formatVersion=2` восстанавливаются, `commitIndex`/`lastApplied`/роль/`leaderId` сбрасываются |
 
-Итого 76 тестов в 19 классах. Отказоустойчивость и REST API покрываются тестами
+Итого 78 тестов в 19 классах. Отказоустойчивость и REST API покрываются тестами
 `RaftReplicationTest`, `FileRaftStorageRestartTest`, `RawRaftLogApiTest`, `ClientApiTest`
 и `LeaderRequestForwarderTest`.
 

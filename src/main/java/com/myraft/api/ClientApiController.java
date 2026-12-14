@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * Клиентский REST API хэш-таблицы по контракту {@code docs/client_openapi.json}.
+ * Клиентский REST API хэш-таблицы (контракт {@code docs/openapi_lock.json}, endpoints /query).
  * <p>
  * Старый Raft-level API ({@code /raft/log}) остаётся отдельным и не меняется.
  */
@@ -42,7 +42,7 @@ public class ClientApiController {
     }
 
     @PostMapping("/query")
-    public ResponseEntity<String> post(@RequestBody(required = false) HashtablePostInput input) {
+    public ResponseEntity<?> post(@RequestBody(required = false) HashtablePostInput input) {
         return clientApiService.post(input);
     }
 
@@ -86,17 +86,18 @@ public class ClientApiController {
 
     @ExceptionHandler(LeaderUnavailableException.class)
     public ResponseEntity<ApiErrorResponse> leaderUnavailable(LeaderUnavailableException e) {
-        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage(), e.getLeaderId());
+        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "leader_unknown", null);
     }
 
     @ExceptionHandler(NotLeaderException.class)
     public ResponseEntity<ApiErrorResponse> notLeader(NotLeaderException e) {
-        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage(), e.getLeaderId());
+        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "leader_unknown", null);
     }
 
     @ExceptionHandler(ApplyTimeoutException.class)
     public ResponseEntity<ApiErrorResponse> applyTimeout(ApplyTimeoutException e) {
-        return errorResponse(HttpStatus.GATEWAY_TIMEOUT, e.getMessage(), null);
+        // По новой спецификации apply_timeout возвращается 503 (результат неизвестен).
+        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "apply_timeout", null);
     }
 
     private ResponseEntity<ApiErrorResponse> errorResponse(HttpStatus status, String message,

@@ -321,7 +321,7 @@ class RawRaftLogApiTest {
         JsonNode body = new ObjectMapper().readTree(response.getContentAsString());
         assertTrue(body.path("error").asText().contains(errorContains), body.toString());
         if (leaderId == null) {
-            assertTrue(body.path("leaderId").isNull(), body.toString());
+            assertTrue(body.path("leaderId").isMissingNode() || body.path("leaderId").isNull(), body.toString());
         } else {
             assertEquals(leaderId, body.path("leaderId").asText(), body.toString());
         }

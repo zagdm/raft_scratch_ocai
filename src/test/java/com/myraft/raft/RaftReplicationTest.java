@@ -81,6 +81,33 @@ class RaftReplicationTest {
     }
 
     @Test
+    void appendEntriesBatchIsLimitedByReplicationBatchSize() {
+        try (Cluster cluster = new Cluster(2, 2)) {
+            Node leader = cluster.node("node-1");
+            Node follower = cluster.node("node-2");
+            leader.fireElection();
+            for (int i = 0; i < 5; i++) {
+                leader.append(new PutCommand("k" + i, TextNode.valueOf("v" + i)));
+            }
+
+            for (int i = 0; i < 20 && !sameLog(leader, follower); i++) {
+                leader.replicate();
+                sleep(5);
+            }
+
+            assertTrue(sameLog(leader, follower), "follower must catch up over several batches");
+            assertFalse(leader.client.appendBatchSizes.isEmpty(), "batches must be recorded");
+            assertTrue(leader.client.appendBatchSizes.stream().allMatch(size -> size <= 2),
+                    "each AppendEntries must carry at most the configured batch size: "
+                            + leader.client.appendBatchSizes);
+            long nonEmptyBatches = leader.client.appendBatchSizes.stream().filter(size -> size > 0).count();
+            assertTrue(nonEmptyBatches >= 3,
+                    "catching up 6 entries with limit 2 must take at least 3 batches: "
+                            + leader.client.appendBatchSizes);
+        }
+    }
+
+    @Test
     void followerRejectsStalePrevLogThenTruncatesConflictingTail() {
         try (Cluster cluster = new Cluster(3)) {
             Node n1 = cluster.node("node-1");
@@ -378,8 +405,14 @@ class RaftReplicationTest {
         private final Set<String> offline = ConcurrentHashMap.newKeySet();
         private final List<Node> stopped = new ArrayList<>();
         private final List<String> allIds;
+        private final int replicationBatchSize;
 
         private Cluster(int size) {
+            this(size, 100);
+        }
+
+        private Cluster(int size, int replicationBatchSize) {
+            this.replicationBatchSize = replicationBatchSize;
             List<String> ids = new ArrayList<>();
             for (int i = 1; i <= size; i++) {
                 ids.add("node-" + i);
@@ -404,6 +437,7 @@ class RaftReplicationTest {
             props.setElectionTimeoutMinMs(60_000);
             props.setElectionTimeoutMaxMs(60_000);
             props.setHeartbeatIntervalMs(60_000);
+            props.setReplicationBatchSize(replicationBatchSize);
 
             ClusterProperties peers = new ClusterProperties();
             peers.setPeers(allIds.stream().filter(peer -> !peer.equals(id)).collect(Collectors.toList()));
@@ -528,6 +562,7 @@ class RaftReplicationTest {
         private final Map<String, Node> nodes;
         private final Set<String> offline;
         private final Set<String> blocked = ConcurrentHashMap.newKeySet();
+        private final List<Integer> appendBatchSizes = new CopyOnWriteArrayList<>();
 
         private RoutingClient(Map<String, Node> nodes, ClusterProperties peers, Set<String> offline) {
             super(new RestTemplate(), peers);
@@ -552,6 +587,7 @@ class RaftReplicationTest {
 
         @Override
         public CompletableFuture<AppendEntriesResponse> appendEntries(String peer, AppendEntriesRequest request) {
+            appendBatchSizes.add(request.getEntries() == null ? 0 : request.getEntries().size());
             Node target = offline.contains(peer) || blocked.contains(peer) ? null : nodes.get(peer);
             return CompletableFuture.completedFuture(
                     target == null ? null : target.service.handleAppendEntries(request));
