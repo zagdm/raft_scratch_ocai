@@ -12,6 +12,7 @@ import com.myraft.raft.model.NoOpCommand;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.UserCommand;
 import com.myraft.raft.rpc.RaftRpcClient;
+import com.myraft.raft.rpc.dto.AppendEntriesRequest;
 import com.myraft.raft.storage.InMemoryRaftStorage;
 import com.myraft.raft.timer.ElectionTimer;
 import org.junit.jupiter.api.Test;
@@ -19,11 +20,14 @@ import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Apply-цикл этапа 2: StateMachine подменяется без изменения ядра,
@@ -93,6 +97,33 @@ class RaftNodeApplyTest {
         assertEquals(3, state.getCommitIndex());
         state.advanceCommitIndex(1);
         assertEquals(3, state.getCommitIndex());
+    }
+
+    @Test
+    void awaitAppliedFailsWithEntryLostOnStepDown() throws Exception {
+        RaftState state = stateWithThreeEntries();
+        state.setRole(com.myraft.raft.model.NodeRole.LEADER);
+        state.setLeaderId("node-1");
+        RecordingStateMachine sm = new RecordingStateMachine();
+        RaftNode node = node(state, sm);
+
+        CompletableFuture<ApplyResult<?>> pending = CompletableFuture.supplyAsync(() -> node.awaitApplied(99, 5_000));
+        Thread.sleep(50);
+
+        // Более высокий term от другого лидера заставит узел стать follower.
+        node.handleAppendEntries(new AppendEntriesRequest(3, "node-2", 0, 0, List.of(), 0));
+
+        EntryLostException ex = assertThrows(EntryLostException.class, () -> {
+            try {
+                pending.get(2, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException e) {
+                if (e.getCause() instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw new RuntimeException(e.getCause());
+            }
+        });
+        assertTrue(ex.getMessage().contains("index=99"));
     }
 
     private static RaftState stateWithThreeEntries() {

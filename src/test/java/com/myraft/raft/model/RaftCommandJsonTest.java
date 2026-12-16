@@ -3,6 +3,7 @@ package com.myraft.raft.model;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.TextNode;
+import com.myraft.raft.fsm.kv.CasCommand;
 import com.myraft.raft.fsm.kv.KvCommandsModule;
 import com.myraft.raft.fsm.kv.PutCommand;
 import org.junit.jupiter.api.Test;
@@ -48,6 +49,21 @@ class RaftCommandJsonTest {
     void unknownEnvelopeTypeFails() {
         assertThrows(JsonMappingException.class,
                 () -> mapper.readValue("{\"type\":\"MAGIC\"}", RaftCommand.class));
+    }
+
+    @Test
+    void casCommandRoundTrip() throws Exception {
+        RaftCommand command = new UserCommand(new CasCommand("k", TextNode.valueOf("old"), TextNode.valueOf("new")));
+
+        String json = mapper.writeValueAsString(command);
+        assertTrue(json.contains("\"type\":\"CAS\""), json);
+
+        RaftCommand restored = mapper.readValue(json, RaftCommand.class);
+        UserCommand user = assertInstanceOf(UserCommand.class, restored);
+        CasCommand payload = assertInstanceOf(CasCommand.class, user.payload());
+        assertEquals("k", payload.key());
+        assertEquals(TextNode.valueOf("old"), payload.expected());
+        assertEquals(TextNode.valueOf("new"), payload.newValue());
     }
 
     @Test

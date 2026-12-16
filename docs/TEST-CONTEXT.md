@@ -1,9 +1,9 @@
 # Контекст тестирования my-raft (Maven)
 
 Актуально для текущего состояния: Raft с выборами лидера, репликацией лога, коммитом по большинству,
-клиентский API хэш-таблицы и Raft-level REST API над сырым логом; Java 21 / Spring Boot 3.3.5.
+клиентский API хэш-таблицы/блокировок и Raft-level REST API над сырым логом; Java 21 / Spring Boot 3.3.5.
 
-Все проверки в этом файле — Maven-тесты: `mvn test` — **78/78, BUILD SUCCESS** (19 классов).
+Все проверки в этом разделе — Maven-тесты: `mvn test` — **87/87, BUILD SUCCESS** (19 классов).
 Тесты не запускают реальные JVM, `.cmd`-скрипты, JAR и не слушают фиксированные порты.
 
 ## Как запускать
@@ -40,16 +40,16 @@ Maven в PATH отсутствует; на этой машине использ�
 | `MyRaftApplicationTests` | 1 | загрузка Spring-контекста приложения |
 | `api.StatusResponseJsonTest` | 1 | JSON `GET /status`, свойство `isLeader` |
 | `api.RawRaftLogApiTest` | 8 | `POST /raft/log` с сырым payload → `{index, term, result}`: непрозрачный результат KV (`previousValue`/`value`), JSON `null`, `503` с `leaderId` с фолловера и `leaderId=null` без лидера, `400` на неизвестный `type`/`NOOP`, `504` apply-timeout с догоном после рестарта; `GET /raft/log` с `payload` без NoOp после смены лидера/рестарта; round-trip JSON-типов |
-| `api.ClientApiTest` | 7 | клиентские `/query` и `/log`: запись с `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, отсутствующий ключ `404 {"error":"not_found"}`, `/log` отдаёт все пользовательские PUT в порядке лога без NoOp/координат, FastAPI `422`, `307` redirect на лидера (без forward), `503 leader_unknown`, `503 apply_timeout` |
+| `api.ClientApiTest` | 11 | клиентские `/query`, `/cas`, `/lock`, `/release`, `/log`: запись с `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, отсутствующий ключ `404 {"error":"not_found"}`, `/log` отдаёт применённые пользовательские PUT в порядке лога без NoOp/координат; CAS (`ok/not_found/compare_failed`, `null`-семантика, `422`); lock/release lease-семантика (`acquired/renewed/lease_held/lease_changed/owner_retired`, `leader_not_ready` до готовности лидера); FastAPI `422`, `307` redirect на лидера (без forward), `503 leader_unknown`, `503 apply_timeout`, ожидание readiness follower-а при чтении |
 | `api.forwarding.LeaderRequestForwarderTest` | 4 | пересылка на вычисленный URL лидера, заголовок `X-Raft-Forward-Hops`, неизменённый статус/тело ответа лидера и ошибка при неизвестном лидере (механизм сохранён) |
 | `raft.RaftElectionTest` | 3 | начальное состояние FOLLOWER, персистентность term/vote, восстановление состояния из storage |
 | `raft.RaftNodeElectionTest` | 1 | одиночный узел становится лидером без пиров |
 | `raft.RaftStateAtomicityTest` | 4 | монотонность `updateTermAndVote`, выборы и self-vote, запись лога вместе с term/vote, ровно один голос в терме при конкуренции |
-| `raft.RaftNodeApplyTest` | 4 | apply только закоммиченных записей, пропуск NoOp, идемпотентность, ошибка apply не двигает `lastApplied`, монотонность/ограничение `commitIndex` |
+| `raft.RaftNodeApplyTest` | 5 | apply только закоммиченных записей, пропуск NoOp, идемпотентность, ошибка apply не двигает `lastApplied`, монотонность/ограничение `commitIndex`, `awaitApplied` завершается `EntryLostException` при step-down/смене лидера |
 | `raft.RaftReplicationTest` | 8 | NoOp и коммит кворумом, отказ по `prevLog*` и truncate хвоста, запись старого терма не коммитится, перевыборы сходятся, `conflictTerm/conflictIndex`, гибель лидера/фолловера и догон лога после рестарта, ограничение размера `AppendEntries` (`raft.replication-batch-size`) |
 | `raft.model.RaftLogTest` | 5 | пустой лог, неизменяемость append, truncate, сравнение «свежести» по §5.4.1, отказ от несплошных индексов |
-| `raft.model.RaftCommandJsonTest` | 5 | JSON round-trip конверта `USER`/`NOOP`, отказ неизвестных типов и старого формата этапа 1 |
-| `raft.fsm.kv.KvStateMachineTest` | 5 | PUT/GET и `previousValue`, все JSON-типы, `null` → `NullNode`, детерминизм, отказ неизвестной команды |
+| `raft.model.RaftCommandJsonTest` | 6 | JSON round-trip конверта `USER`/`NOOP` и команд KV (`PUT`/`CAS`), отказ неизвестных типов и старого формата этапа 1 |
+| `raft.fsm.kv.KvStateMachineTest` | 8 | PUT/GET и `previousValue`, все JSON-типы, `null` → `NullNode`, детерминизм, CAS (`ok/not_found/mismatch`, `null`-семантика), lease lock/release (acquire/renew/release/lease_held/owner_retired/lease_changed, expiry), отказ неизвестной команды |
 | `raft.rpc.RaftRpcOutcomeTest` | 5 | классификация всех событий `RequestVote`/`AppendEntries`, ответ из снапшота, повторный голос и сброс таймера через узел |
 | `raft.rpc.RaftRpcServiceAtomicityTest` | 3 | параллельные голоса: один голос в терме, отсутствие отката терма, устаревший `AppendEntries` не меняет голос |
 | `raft.rpc.RaftVoteFreshnessTest` | 5 | правило свежести лога при голосовании, step-down без выдачи голоса, префильтр сервиса |
@@ -57,7 +57,7 @@ Maven в PATH отсутствует; на этой машине использ�
 | `raft.storage.FileRaftStorageTest` | 5 | запись/чтение файла, перезапись, лог вместе с term/vote, fail-fast на отсутствии/старом/неизвестном `formatVersion` |
 | `raft.storage.FileRaftStorageRestartTest` | 1 | рестарт: term/vote/лог и `formatVersion=2` восстанавливаются, `commitIndex`/`lastApplied`/роль/`leaderId` сбрасываются |
 
-Итого 78 тестов в 19 классах. Отказоустойчивость и REST API покрываются тестами
+Итого 87 тестов в 19 классах. Отказоустойчивость и REST API покрываются тестами
 `RaftReplicationTest`, `FileRaftStorageRestartTest`, `RawRaftLogApiTest`, `ClientApiTest`
 и `LeaderRequestForwarderTest`.
 
@@ -69,8 +69,39 @@ Maven в PATH отсутствует; на этой машине использ�
 - реальная HTTP-пересылка между узлами на фиксированных портах: forwarder проверяется через
   `MockRestServiceServer`, а не на живом кластере.
 
-## Ручная проверка кластера
+## Ручные сценарии (скрипты, не часть `mvn test`)
 
-Не является частью `mvn test` и в этом документе не описывается. Команды запуска/остановки узлов
-на тестовых портах 18080–18082 — в `docs/ENVIRONMENT.md` (§10), порядок закрытия окна узла — там же
-(§7, п. 6).
+Сценарии ниже проверяют живой кластер на реальных JVM/HTTP/портах (Windows). Они не входят в `mvn test`.
+Перед запуском нужен собранный JAR (`mvn clean package -DskipTests` или `scripts/runtime/build-jar.cmd`).
+Запуск — из Windows (cmd/PowerShell), из корня репозитория. У каждого скрипта есть краткая справка по параметрам: `-h` (или `-Help`). PowerShell-скрипты лежат в `scripts/tests/ps1/`, `.cmd`-оболочки — в `scripts/tests/`.
+
+### Самодостаточные сценарии (`manual-*.cmd`)
+
+Сами поднимают/останавливают нужные узлы на тестовых портах `18080-18082` (in-memory режим) и завершаются кодом 0/1.
+Если узлы не стартуют, сценарий не ждёт полного таймаута лидера, а сообщает об ошибке. Лог запуска `start-node.cmd` для каждого узла пишется в `%TEMP%\myraft-tests\start-node-N.out.log` / `start-node-N.err.log` (проверьте их и наличие `target\my-raft*.jar`).
+
+| Скрипт | Что проверяет | Ожидаемый результат |
+|---|---|---|
+| `scripts/tests/manual-lock-query-cas.cmd` (`.ps1`) | Кластер 2 из 3 узлов: запись значения (`POST /query`), чтение, захват lock (`POST /lock`), попытка изменить значение пока lock удерживается (`POST /query` и `POST /cas`), попытка захвата тем же lock-ключом другим владельцем, освобождение lock (`POST /release`), повторная запись/CAS после unlock. | Все HTTP-проверки проходят: `POST /query` и `POST /cas` работают и во время удерживаемого lock (пространства имён KV и lease независимы по спекам); конкурирующий `POST /lock` другого owner получает `412 {"error":"lease_held"}`; после release запись/CAS снова проходят, итоговое значение `11`. |
+| `scripts/tests/manual-leader-write-follower-catchup.cmd` (`.ps1`) | Две фазы на кластере из 3 узлов (`replication-batch-size=1`, увеличенные election/heartbeat). Фаза A: остановить обоих follower’ов (нет кворума) и сделать `POST /query` на лидера. Фаза B: записать значения, остановить follower, записать ещё значения (кворум есть), перезапустить follower (пустое in-memory состояние) и читать с него до догонки. | Фаза A: `POST` без кворума возвращает `503 {"error":"apply_timeout"}` (исход неизвестен, запись может быть в логе лидера, но не подтверждена/не применена); незакоммиченное значение не видно в `GET /log`. Фаза B: сразу после рестарта follower может быть не готов отдавать чтение (`503`/ожидание readiness), после догонки `GET /query` и `GET /log` возвращают последние закоммиченные значения (`v4`), без stale-ответа. |
+| `scripts/tests/manual-load-follower-catchup.cmd` (`.ps1`) | Кластер из 3 узлов: follower останавливается, на лидера пишется пакет значений (`k1..kN`, по умолчанию 40) при живом кворуме, follower перезапускается с пустым состоянием; скрипт опрашивает его `/status` и `/log` и ждёт догон. | Все записи лидера подтверждены (`200`); перезапущенный follower сначала может быть не готов/догонять, затем его `/log` и `GET /query` содержат весь пакет (`k1..kN`), включая последний ключ. |
+
+### Ad-hoc скрипты (быстрые, для уже запущенного кластера)
+
+Не поднимают кластер сами; ожидают уже работающий кластер. Адреса/диапазоны передаются параметрами (есть значения по умолчанию).
+Универсальная оболочка — `scripts/tests/adhoc.cmd <script> [params...]`: сама вызывает PowerShell с `-ExecutionPolicy Bypass`, пробрасывает параметры и имеет собственную справку (`adhoc.cmd -h` — список сценариев; `adhoc.cmd <script> -h` — справка сценария). Например: `adhoc.cmd lock-query-cas -BaseUrl http://localhost:18080`. Прямой запуск `.ps1` может блокироваться политикой выполнения.
+
+| Скрипт | Параметры (по умолчанию) | Что проверяет | Ожидаемый результат |
+|---|---|---|---|
+| `scripts/tests/ps1/adhoc-lock-query-cas.ps1` | `-BaseUrl http://localhost:18080` | Быстрая smoke-последовательность против выбранного узла: PUT → GET → LOCK → PUT while locked → CAS while locked → GET → RELEASE → PUT after unlock → CAS after unlock → GET. | Те же проверки, что в `manual-lock-query-cas`, но без автостарта кластера; удобно для ручного прогона на уже поднятых нодах. |
+| `scripts/tests/ps1/adhoc-load-writer.ps1` | `-LeaderUrl http://localhost:18080 -Start 11 -End 30 -DelayMs 200` | Фоновая запись пачки ключей (`kStart..kEnd`) на лидера через `POST /query` (запускается как PowerShell Job). | Возвращает статус/время каждой записи; при здоровом кворуме записи получают `200`. |
+| `scripts/tests/ps1/adhoc-load-poll-follower.ps1` | `-LeaderUrl http://localhost:18080 -FollowerUrl http://localhost:18081 -Start 32 -End 80 -DelayMs 100 -PollCount 40 -PollIntervalSec 1` | Нагрузка на лидера (`kStart..kEnd`) + параллельный опрос follower (`/status`, `/log`) с заданным интервалом. | Видно продвижение follower’а (рост `logCount`, появление ключей), итоговая сводка `ok/503/other` по нагрузке. Полезен для наблюдения догонки под нагрузкой на уже запущенном кластере. |
+
+Примечания:
+- Самодостаточные скрипты используют in-memory хранение (состояние теряется при рестарте узла) — это нужно для фазы догонки.
+- `/lock` защищает только lease-ключ от конкурирующих lock/release по правилам владельца; он **не** блокирует `/query`/`/cas` по тому же имени ключа.
+- `503 apply_timeout` означает неизвестный исход записи (кворум не подтвердил apply в пределах таймаута), а не гарантированный откат.
+
+## Ручная проверка кластера (ad-hoc)
+
+Команды запуска/остановки узлов на тестовых портах 18080–18082 — в `docs/ENVIRONMENT.md` (§10), порядок закрытия окна узла — там же (§7, п. 6).

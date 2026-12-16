@@ -180,6 +180,51 @@ class ClientApiTest {
     }
 
     @Test
+    void followerReadWaitsForCatchUpThenReturnsResult() throws Exception {
+        try (Cluster cluster = new Cluster(3)) {
+            Node leader = cluster.node("node-1");
+            Node follower = cluster.node("node-2");
+
+            cluster.disconnect("node-2");
+            leader.fireElection();
+            await(() -> leader.state.getRole() == NodeRole.LEADER, "leader elected");
+
+            CompletableFuture<MvcResult> post = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return leader.mvc().perform(postQuery("{\"key\":\"late\",\"value\":1}")).andReturn();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            await(() -> leader.state.lastLogIndex() >= 2, "leader appended NoOp + user entry");
+            leader.replicate(); // commit on leader + node-3
+            MvcResult postResult = post.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(200, postResult.getResponse().getStatus(), postResult.getResponse().getContentAsString());
+
+            cluster.connect("node-2");
+
+            CompletableFuture<MvcResult> get = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return follower.mvc().perform(get("/query").param("key", "late")).andReturn();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+
+            // Дать запросу попасть в ожидание readiness.
+            sleep(100);
+            assertTrue(!get.isDone(), "GET should wait while follower is not caught up");
+
+            leader.replicate(); // доставляет AppendEntries + leaderCommit
+            leader.replicate();
+
+            MvcResult getResult = get.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(200, getResult.getResponse().getStatus(), getResult.getResponse().getContentAsString());
+            assertTrue(getResult.getResponse().getContentAsString().contains("\"key\":\"late\""));
+        }
+    }
+
+    @Test
     void allJsonValueTypesRoundTripAndJsonNullStaysNull() throws Exception {
         try (Cluster cluster = new Cluster(1)) {
             Node node = cluster.node("node-1");
@@ -315,7 +360,7 @@ class ClientApiTest {
     }
 
     @Test
-    void applyTimeoutReturns503AndEntryStaysInClientLog() throws Exception {
+    void applyTimeoutReturns503AndUnappliedEntryIsNotInClientLog() throws Exception {
         try (Cluster cluster = new Cluster(3, 100)) {
             Node leader = cluster.node("node-1");
             Node follower = cluster.node("node-2");
@@ -338,16 +383,93 @@ class ClientApiTest {
             assertEquals(1, leader.state.getCommitIndex(), "entry must stay uncommitted without quorum");
             leader.mvc().perform(get("/log"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$", hasSize(1)))
-                    .andExpect(jsonPath("$[0].key").value("pending"))
-                    .andExpect(jsonPath("$[0].value").value("v"))
-                    .andExpect(jsonPath("$[0].index").doesNotExist());
+                    .andExpect(jsonPath("$", hasSize(0)));
+        }
+    }
+
+    @Test
+    void casCompareAndSwapWorksAndReturnsSpecErrors() throws Exception {
+        try (Cluster cluster = new Cluster(1)) {
+            Node node = cluster.node("node-1");
+            node.fireElection();
+            MockMvc mvc = node.mvc();
+
+            mvc.perform(postQuery("{\"key\":\"k\",\"value\":1}")).andExpect(status().isOk());
+
+            mvc.perform(postCas("{\"key\":\"k\",\"expected\":1,\"new\":2}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.leader_log_index").isNumber());
+            mvc.perform(get("/query").param("key", "k"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.value").value(2));
+
+            mvc.perform(postCas("{\"key\":\"k\",\"expected\":1,\"new\":3}"))
+                    .andExpect(status().isPreconditionFailed())
+                    .andExpect(jsonPath("$.error").value("compare_failed"));
+
+            mvc.perform(postCas("{\"key\":\"missing\",\"expected\":1,\"new\":3}"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error").value("not_found"));
+
+            mvc.perform(postCas("{\"key\":\"k\",\"expected\":2}"))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.detail[0].loc[1]").value("new"));
+
+            mvc.perform(postQuery("{\"key\":\"nil\",\"value\":null}")).andExpect(status().isOk());
+            mvc.perform(postCas("{\"key\":\"nil\",\"expected\":null,\"new\":\"x\"}"))
+                    .andExpect(status().isOk());
+            mvc.perform(get("/query").param("key", "nil"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.value").value("x"));
+        }
+    }
+
+    @Test
+    void lockAndReleaseFollowLeaseSemantics() throws Exception {
+        try (Cluster cluster = new Cluster(1)) {
+            Node node = cluster.node("node-1");
+            node.fireElection();
+            MockMvc mvc = node.mvc();
+
+            mvc.perform(post("/lock").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"res\",\"owner_id\":\"o1\",\"ttl\":30}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.leader_log_index").isNumber());
+
+            mvc.perform(post("/lock").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"res\",\"owner_id\":\"o1\",\"ttl\":30}"))
+                    .andExpect(status().isOk());
+
+            mvc.perform(post("/lock").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"res\",\"owner_id\":\"o2\",\"ttl\":30}"))
+                    .andExpect(status().isPreconditionFailed())
+                    .andExpect(jsonPath("$.error").value("lease_held"));
+
+            mvc.perform(post("/release").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"res\",\"owner_id\":\"o2\"}"))
+                    .andExpect(status().isPreconditionFailed())
+                    .andExpect(jsonPath("$.error").value("lease_changed"));
+
+            mvc.perform(post("/release").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"res\",\"owner_id\":\"o1\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.leader_log_index").isNumber());
+
+            mvc.perform(post("/release").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"res\",\"owner_id\":\"o1\"}"))
+                    .andExpect(status().isPreconditionFailed())
+                    .andExpect(jsonPath("$.error").value("owner_retired"));
         }
     }
 
     private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder postQuery(
             String json) {
         return post("/query").contentType(APPLICATION_JSON).content(json);
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder postCas(
+            String json) {
+        return post("/cas").contentType(APPLICATION_JSON).content(json);
     }
 
     private static String firstLoc(MvcResult result) throws Exception {
@@ -445,7 +567,7 @@ class ClientApiTest {
             RaftRpcService service = new RaftRpcService(node, state, props);
             LeaderRequestForwarder forwarder = mock(LeaderRequestForwarder.class);
             ClientApiService clientApiService = new ClientApiService(
-                    node, state, sm, forwarder, props, applyTimeoutMs);
+                    node, state, sm, forwarder, props, applyTimeoutMs, applyTimeoutMs);
             ClientApiController controller = new ClientApiController(clientApiService, state, props);
 
             ObjectMapper mapper = new ObjectMapper().registerModule(new KvCommandsModule());
