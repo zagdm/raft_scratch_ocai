@@ -69,6 +69,19 @@ public class RaftNode {
     /** Ожидающие apply клиенты: один future на индекс, снимается под {@code nodeLock}. */
     private final Map<Long, CompletableFuture<ApplyResult<?>>> pendingApplies = new HashMap<>();
 
+    /** Клиенты, ожидающие readiness локального чтения (follower catch-up). */
+    private final List<ReadinessWaiter> readinessWaiters = new ArrayList<>();
+
+    private static final class ReadinessWaiter {
+        private final CompletableFuture<Void> future = new CompletableFuture<>();
+        /** -1 означает "лидер ещё не был известен на момент запроса"; фиксируется при первом контакте. */
+        private long targetCommit;
+
+        private ReadinessWaiter(long targetCommit) {
+            this.targetCommit = targetCommit;
+        }
+    }
+
     /**
      * Последний {@code leaderCommit}, полученный от текущего лидера в принятом
      * AppendEntries. {@code -1} = валидного контакта с лидером после старта ещё не было.
@@ -256,6 +269,7 @@ public class RaftNode {
 
             // Принятый AppendEntries от текущего лидера подтверждает его leaderCommit.
             knownLeaderCommit = request.getLeaderCommit();
+            notifyReadReadyWaitersLocked();
 
             RaftStateSnapshot after = raftState.snapshot();
             return new AppendEntriesOutcome(event, new StateTransition(before, after),
@@ -385,7 +399,14 @@ public class RaftNode {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("apply interrupted index=" + index, e);
         } catch (ExecutionException e) {
-            throw new IllegalStateException("apply failed index=" + index, e.getCause());
+            Throwable cause = e.getCause();
+            if (cause instanceof EntryLostException entryLost) {
+                throw entryLost;
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException("apply failed index=" + index, cause);
         }
     }
 
@@ -411,13 +432,108 @@ public class RaftNode {
      */
     public boolean canServeClientRead() {
         synchronized (nodeLock) {
-            if (raftState.getRole() == NodeRole.LEADER) {
-                return true;
-            }
-            if (raftState.getRole() != NodeRole.FOLLOWER) {
+            return canServeClientReadLocked();
+        }
+    }
+
+    private boolean canServeClientReadLocked() {
+        return isReadReadyLocked(knownLeaderCommit);
+    }
+
+    /**
+     * Лидер готов принимать клиентские команды после подтверждения записи текущего term
+     * (no-op/entry текущего лидера). Используется для lock/release (leader_not_ready).
+     */
+    public boolean isLeaderReadyForClientCommands() {
+        synchronized (nodeLock) {
+            if (raftState.getRole() != NodeRole.LEADER) {
                 return false;
             }
-            return knownLeaderCommit >= 0 && raftState.getLastApplied() >= knownLeaderCommit;
+            long commitIndex = raftState.getCommitIndex();
+            if (commitIndex < 1) {
+                return false;
+            }
+            return raftState.logSnapshot().termAt(commitIndex) == raftState.getCurrentTerm();
+        }
+    }
+
+    /**
+     * Ожидает readiness для локального чтения. Цель догонки фиксируется на момент запроса
+     * (knownLeaderCommit в этот момент) и не растёт; для запросов до первого контакта с лидером
+     * цель фиксируется при первом принятом AppendEntries.
+     */
+    public boolean awaitReadReady(long timeoutMs) {
+        if (timeoutMs < 1) {
+            throw new IllegalArgumentException("timeoutMs must be positive");
+        }
+        ReadinessWaiter waiter;
+        synchronized (nodeLock) {
+            long targetCommit = knownLeaderCommit;
+            if (isReadReadyLocked(targetCommit)) {
+                return true;
+            }
+            waiter = new ReadinessWaiter(targetCommit);
+            readinessWaiters.add(waiter);
+        }
+        try {
+            waiter.future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (TimeoutException e) {
+            synchronized (nodeLock) {
+                readinessWaiters.remove(waiter);
+            }
+            return false;
+        } catch (InterruptedException e) {
+            synchronized (nodeLock) {
+                readinessWaiters.remove(waiter);
+            }
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException e) {
+            synchronized (nodeLock) {
+                readinessWaiters.remove(waiter);
+            }
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException("read readiness wait failed", cause);
+        }
+    }
+
+    private boolean isReadReadyLocked(long targetCommit) {
+        if (raftState.getRole() == NodeRole.LEADER) {
+            return true;
+        }
+        if (raftState.getRole() != NodeRole.FOLLOWER) {
+            return false;
+        }
+        return targetCommit >= 0 && raftState.getLastApplied() >= targetCommit;
+    }
+
+    private void notifyReadReadyWaitersLocked() {
+        if (readinessWaiters.isEmpty()) {
+            return;
+        }
+        List<ReadinessWaiter> ready = null;
+        for (ReadinessWaiter waiter : readinessWaiters) {
+            if (waiter.targetCommit < 0 && knownLeaderCommit >= 0) {
+                // Первый известный leaderCommit после запроса: фиксируем цель и не даём ей расти.
+                waiter.targetCommit = knownLeaderCommit;
+            }
+            if (isReadReadyLocked(waiter.targetCommit)) {
+                if (ready == null) {
+                    ready = new ArrayList<>();
+                }
+                ready.add(waiter);
+            }
+        }
+        if (ready == null) {
+            return;
+        }
+        readinessWaiters.removeAll(ready);
+        for (ReadinessWaiter waiter : ready) {
+            waiter.future.complete(null);
         }
     }
 
@@ -451,6 +567,7 @@ public class RaftNode {
             raftState.advanceLastApplied(next);
             lastApplied = next;
         }
+        notifyReadReadyWaitersLocked();
     }
 
     private void applyCommittedSafelyLocked() {
@@ -501,6 +618,7 @@ public class RaftNode {
 
             raftState.setRole(NodeRole.CANDIDATE);
             raftState.setLeaderId(null);
+            failPendingAppliesLocked("node started election");
             updateMdc();
             log.info("starting election term={} (voted for self)", electionTerm);
             electionTimer.reset();
@@ -596,6 +714,7 @@ public class RaftNode {
         appendNoOpLocked(snapshot.currentTerm());
         maybeCommitLocked();
         startHeartbeatsLocked();
+        notifyReadReadyWaitersLocked();
         return true;
     }
 
@@ -836,6 +955,19 @@ public class RaftNode {
         stopHeartbeatsLocked();
         if (resetTimer) {
             electionTimer.reset();
+        }
+        failPendingAppliesLocked("node stepped down");
+    }
+
+    private void failPendingAppliesLocked(String reason) {
+        if (pendingApplies.isEmpty()) {
+            return;
+        }
+        List<Map.Entry<Long, CompletableFuture<ApplyResult<?>>>> entries = new ArrayList<>(pendingApplies.entrySet());
+        pendingApplies.clear();
+        for (Map.Entry<Long, CompletableFuture<ApplyResult<?>>> entry : entries) {
+            entry.getValue().completeExceptionally(
+                    new EntryLostException(reason + " index=" + entry.getKey()));
         }
     }
 

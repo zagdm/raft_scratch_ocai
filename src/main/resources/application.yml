@@ -20,6 +20,7 @@ raft:
   storage-path: data/raft-state.json
   client:
     apply-timeout-ms: 5000
+    read-timeout-ms: 5000
 
 cluster:
   peers: []

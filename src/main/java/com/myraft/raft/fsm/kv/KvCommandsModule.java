@@ -11,6 +11,11 @@ public class KvCommandsModule extends SimpleModule {
 
     public KvCommandsModule() {
         super("kv-commands");
-        registerSubtypes(new NamedType(PutCommand.class, "PUT"));
+        registerSubtypes(
+                new NamedType(PutCommand.class, "PUT"),
+                new NamedType(CasCommand.class, "CAS"),
+                new NamedType(LockCommand.class, "LOCK"),
+                new NamedType(ReleaseCommand.class, "RELEASE")
+        );
     }
 }

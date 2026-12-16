@@ -5,6 +5,7 @@ import com.myraft.api.dto.RawLogAppendResponse;
 import com.myraft.api.dto.RawLogEntryResponse;
 import com.myraft.config.RaftProperties;
 import com.myraft.raft.ApplyTimeoutException;
+import com.myraft.raft.EntryLostException;
 import com.myraft.raft.fsm.Command;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.RaftState.RaftStateSnapshot;
@@ -69,6 +70,11 @@ public class RawRaftLogController {
     @ExceptionHandler(ApplyTimeoutException.class)
     public ResponseEntity<ApiErrorResponse> applyTimeout(ApplyTimeoutException e) {
         return errorResponse(HttpStatus.GATEWAY_TIMEOUT, e.getMessage(), null);
+    }
+
+    @ExceptionHandler(EntryLostException.class)
+    public ResponseEntity<ApiErrorResponse> entryLost(EntryLostException e) {
+        return errorResponse(HttpStatus.CONFLICT, e.getMessage(), null);
     }
 
     @ExceptionHandler({IllegalArgumentException.class, HttpMessageNotReadableException.class})

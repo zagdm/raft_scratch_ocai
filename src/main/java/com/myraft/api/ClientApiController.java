@@ -1,13 +1,17 @@
 package com.myraft.api;
 
 import com.myraft.api.dto.ApiErrorResponse;
+import com.myraft.api.dto.HashtableCASInput;
 import com.myraft.api.dto.HashtablePostInput;
 import com.myraft.api.dto.HashtablePostOutput;
 import com.myraft.api.dto.HttpValidationError;
+import com.myraft.api.dto.LockInput;
+import com.myraft.api.dto.ReleaseInput;
 import com.myraft.api.dto.ValidationError;
 import com.myraft.api.forwarding.LeaderUnavailableException;
 import com.myraft.config.RaftProperties;
 import com.myraft.raft.ApplyTimeoutException;
+import com.myraft.raft.EntryLostException;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.RaftState.RaftStateSnapshot;
 import org.slf4j.MDC;
@@ -44,6 +48,21 @@ public class ClientApiController {
     @PostMapping("/query")
     public ResponseEntity<?> post(@RequestBody(required = false) HashtablePostInput input) {
         return clientApiService.post(input);
+    }
+
+    @PostMapping("/cas")
+    public ResponseEntity<?> cas(@RequestBody(required = false) HashtableCASInput input) {
+        return clientApiService.cas(input);
+    }
+
+    @PostMapping("/lock")
+    public ResponseEntity<?> lock(@RequestBody(required = false) LockInput input) {
+        return clientApiService.lock(input);
+    }
+
+    @PostMapping("/release")
+    public ResponseEntity<?> release(@RequestBody(required = false) ReleaseInput input) {
+        return clientApiService.release(input);
     }
 
     @GetMapping("/query")
@@ -86,7 +105,9 @@ public class ClientApiController {
 
     @ExceptionHandler(LeaderUnavailableException.class)
     public ResponseEntity<ApiErrorResponse> leaderUnavailable(LeaderUnavailableException e) {
-        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "leader_unknown", null);
+        String msg = e.getMessage();
+        String code = "leader_not_ready".equals(msg) ? "leader_not_ready" : "leader_unknown";
+        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, code, null);
     }
 
     @ExceptionHandler(NotLeaderException.class)
@@ -98,6 +119,16 @@ public class ClientApiController {
     public ResponseEntity<ApiErrorResponse> applyTimeout(ApplyTimeoutException e) {
         // По новой спецификации apply_timeout возвращается 503 (результат неизвестен).
         return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "apply_timeout", null);
+    }
+
+    @ExceptionHandler(EntryLostException.class)
+    public ResponseEntity<ApiErrorResponse> entryLost(EntryLostException e) {
+        return errorResponse(HttpStatus.CONFLICT, "entry_lost", null);
+    }
+
+    @ExceptionHandler(PreconditionFailedException.class)
+    public ResponseEntity<ApiErrorResponse> preconditionFailed(PreconditionFailedException e) {
+        return errorResponse(HttpStatus.PRECONDITION_FAILED, e.getCode(), null);
     }
 
     private ResponseEntity<ApiErrorResponse> errorResponse(HttpStatus status, String message,
