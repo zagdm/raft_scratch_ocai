@@ -4,9 +4,17 @@
     <conversionRule conversionWord="wex" class="org.springframework.boot.logging.logback.WhitespaceThrowableProxyConverter" />
     <conversionRule conversionWord="wEx" class="org.springframework.boot.logging.logback.ExtendedWhitespaceThrowableProxyConverter" />
 
-    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <!-- Raft logs: include the node/term/role MDC fields set by com.myraft code. -->
+    <appender name="RAFT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>%clr(%d{HH:mm:ss.SSS}){faint} %clr(%-5level) %clr([%X{nodeId:-?}]){cyan} %clr(T%X{term:-0}){magenta} %clr(%-9X{role:-?}){yellow} %clr(%-28.28logger{28}){cyan} - %msg%n%wEx</pattern>
+        </encoder>
+    </appender>
+
+    <!-- Spring/Tomcat and other non-Raft logs: plain pattern, no MDC fields. -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%clr(%d{HH:mm:ss.SSS}){faint} %clr(%-5level) %clr(%-28.28logger{28}){cyan} - %msg%n%wEx</pattern>
         </encoder>
     </appender>
 
@@ -14,8 +22,17 @@
         <appender-ref ref="CONSOLE" />
     </root>
 
-    <logger name="com.myraft" level="INFO" />
-    <logger name="com.myraft.raft.rpc.RaftRpcClient" level="INFO" />
-    <logger name="com.myraft.raft.timer.ElectionTimer" level="WARN" />
-    <logger name="com.myraft.api.StatusController" level="WARN" />
+    <!-- additivity=false: com.myraft logs go only to RAFT, not to the root CONSOLE appender. -->
+    <logger name="com.myraft" level="INFO" additivity="false">
+        <appender-ref ref="RAFT" />
+    </logger>
+    <logger name="com.myraft.raft.rpc.RaftRpcClient" level="INFO" additivity="false">
+        <appender-ref ref="RAFT" />
+    </logger>
+    <logger name="com.myraft.raft.timer.ElectionTimer" level="WARN" additivity="false">
+        <appender-ref ref="RAFT" />
+    </logger>
+    <logger name="com.myraft.api.StatusController" level="WARN" additivity="false">
+        <appender-ref ref="RAFT" />
+    </logger>
 </configuration>
