@@ -25,3 +25,6 @@ Thumbs.db
 
 # Session dumps
 session-*.md
+
+# Local agent instructions
+AGENTS.md
