@@ -1,15 +1,16 @@
 # my-raft
 
-Минимальная реализация протокола Raft на **Java 21** + **Spring Boot 3.3.5**: выбор лидера, heartbeats, репликация лога с коммитом по большинству, применение команд к KV, клиентский API хэш-таблицы и внутренний REST API над сырым реплицируемым логом.
+Минимальная реализация протокола Raft на **Java 21** + **Spring Boot 3.3.5**: выбор лидера, heartbeats, репликация лога с коммитом по большинству, применение команд к KV, клиентский API хэш-таблицы с CAS и распределёнными lease-блокировками и внутренний REST API над сырым реплицируемым логом.
 
 ## Возможности
 
 - **Leader Election** — автоматический выбор лидера, NoOp нового терма после избрания
 - **Репликация лога** — `AppendEntries` с проверкой `prevLog*`, откатом `nextIndex` при конфликте и коммитом по большинству
-- **State machine** — применение закоммиченных команд к KV (`PUT`), результат доступен клиенту
-- **REST API** — `GET /status`, клиентские `POST /query`, `GET /query`, `GET /log`; Raft-level `POST /raft/log`, `GET /raft/log`
+- **State machine** — применение закоммиченных команд к KV (`PUT`, `CAS`, `LOCK`, `RELEASE`)
+- **Клиентский API** по `docs/openapi_lock.json` — `/query`, `/cas`, `/lock`, `/release`, `/log`: запись с ожиданием apply на лидере, `307` redirect с фолловера, CAS и lease-блокировки с TTL
+- **Raft-level REST API** — `GET /status`; `POST /raft/log`, `GET /raft/log` над сырыми payload-ами
 - **Персистентность** — `currentTerm`, `votedFor` и лог в файле (`formatVersion=2`) или in-memory
-- **Windows-скрипты** — удобный запуск кластера из консоли Windows
+- **Windows-скрипты** — запуск/остановка/сборка кластера, ручные live-сценарии и ad-hoc проверки
 
 ## Требования
 
@@ -34,6 +35,18 @@ scripts\runtime\start-cluster.cmd 3 8080
 scripts\runtime\start-node.cmd 2 3 8080
 ```
 
+### Флаги runtime-скриптов
+
+```cmd
+scripts\runtime\start-cluster.cmd [total-nodes] [base-port] [--address <host>] [--jvm "..."] [--dry-run]
+scripts\runtime\start-node.cmd <node> [total-nodes] [base-port] [--address <host>] [--jvm "..."] [--dry-run]
+```
+
+- `total-nodes`, `base-port` — размер кластера и порт node-1; node-N слушает `base-port + N - 1`.
+- `--address <host>` (алиас `--host`) — задаёт `-Dserver.address=<host>`, а также host в `cluster.peers` и `cluster.node-urls.node-N` (по умолчанию `localhost` и без явного `-Dserver.address`; в `application.yml` bind-адрес по умолчанию `0.0.0.0`).
+- `--jvm "..."` — дополнительные JVM-флаги; передаются после флага по умолчанию `-XX:TieredStopAtLevel=1`, поэтому могут его переопределить.
+- `--dry-run` — печатает итоговую команду `java` без запуска узла/кластера.
+
 ### Остановка кластера
 ```cmd
 scripts\runtime\stop-cluster.cmd
@@ -54,7 +67,7 @@ scripts\runtime\build-jar.cmd
 scripts\runtime\start-cluster.cmd 3 18080 --jvm "-Draft.storage.type=file"
 ```
 
-Путь задаётся через `-Draft.storage-path=...` (по умолчанию `data/raft-state.json`; скрипты используют `data/node-N.json`).
+Путь задаётся через `-Draft.storage-path=...` (в `application.yml` по умолчанию `data/raft-state.json`; runtime-скрипты передают `data/node-N.json`). `FileRaftStorage` создаёт родительский каталог при первой записи; в in-memory режиме `data` не создаётся.
 
 ## Статус узла
 
@@ -76,9 +89,13 @@ GET http://localhost:8080/status
 }
 ```
 
-## Клиентский API хэш-таблицы
+## Клиентский API хэш-таблицы и блокировок
 
-Реализует контракт `docs/client_openapi.json`: запись, чтение по ключу и список пользовательских команд лога.
+Реализует контракт `docs/openapi_lock.json`. Запись/CAS/lock/release принимает только лидер и отвечает после коммита и применения команды к state machine. Не-лидер отвечает `307 Temporary Redirect` с `Location` на тот же путь лидера (механизм HTTP-forwarding в коде сохранён, но клиентским API не используется). Для multi-device развёртывания базовые URL узлов можно задать через `cluster.node-urls.<nodeId>=http://host:port`; без этого используется локальное соглашение `node-N -> localhost:(basePort + N - 1)`. `server.address` остаётся bind-адресом (`0.0.0.0`, чтобы слушать нужные интерфейсы), а реальные адреса пиров задаются в `cluster.peers`.
+
+Общие ошибки записи: `409 {"error":"entry_lost"}` — узел потерял лидерство/начал выборы во время ожидания apply (результат не подтверждён); `503 {"error":"apply_timeout"}` — за отведённое время применение не подтверждено (исход неизвестен); `503 {"error":"leader_unknown"}` — лидер неизвестен; для `/lock` и `/release` также `503 {"error":"leader_not_ready"}` — лидер ещё не подтвердил запись текущего терма. Ошибки валидации — FastAPI `422 HTTPValidationError` (`detail[]`).
+
+### Запись
 
 ```http
 POST /query
@@ -87,14 +104,9 @@ Content-Type: application/json
 {"key":"greeting","value":"hello"}
 ```
 
-Успешная запись возвращает `200` с телом `{"leader_log_index": <index>}`. Значение может быть любым JSON, включая `null`.
-Запись принимает только лидер и отвечает после коммита и apply; не-лидер отвечает `307 Temporary Redirect`
-с `Location` на `POST /query` лидера (механизм HTTP-forwarding в коде сохранён, но клиентским API не используется).
-Для multi-device развёртывания базовые URL узлов можно задать явно через `cluster.node-urls.<nodeId>=http://host:port`;
-без этого используется локальное соглашение `node-N -> localhost:(basePort + N - 1)`.
-При этом `server.address` должен оставаться bind-адресом (`0.0.0.0`, чтобы слушать на нужных интерфейсах);
-не используй его как "адрес лидера" для redirect. Реальные адреса пиров задаются в `cluster.peers`.
-Если лидер неизвестен — `503 {"error":"leader_unknown"}`, таймаут apply — `503 {"error":"apply_timeout"}`.
+Значение — любой JSON, включая `null`. Успех: `200 {"leader_log_index": <index>}`.
+
+### Чтение
 
 ```http
 GET /query?key=greeting
@@ -104,17 +116,56 @@ GET /query?key=greeting
 {"key":"greeting","value":"hello"}
 ```
 
-Для отсутствующего ключа возвращается `404` (`{"error":"not_found"}`). `GET /log` отдаёт все пользовательские
-`PUT`-команды в порядке индекса лога (включая повторные записи по одному ключу); NoOp и координаты `index`/`term`
-не включаются:
+Чтение локальное (в том числе на фолловере, после догонки до известного `leaderCommit`; до этого запрос ждёт readiness). Для отсутствующего ключа — `404 {"error":"not_found"}`; это отличается от сохранённого JSON `null`.
+
+### Список записей лога
+
+`GET /log` отдаёт все пользовательские `PUT`-команды в порядке индекса лога (включая повторные записи по одному ключу); NoOp, CAS и lock/release-команды и координаты `index`/`term` не включаются:
 
 ```json
 [{"key":"greeting","value":"hello"}]
 ```
 
-Ошибки валидации приходят в форме FastAPI `HTTPValidationError` (`422` с массивом `detail[]`).
+### CAS
 
-> Примечание: `POST/GET /query` приведены к новой спецификации `docs/openapi_lock.json` (для query). Endpoints `/cas`, `/lock`, `/release` из новой спеки пока не реализованы.
+```http
+POST /cas
+Content-Type: application/json
+
+{"key":"greeting","expected":"hello","new":"hi"}
+```
+
+Атомарно заменяет значение, только если текущее равно `expected` (сравнение JSON-значений; `expected` и `new` могут быть `null`).
+
+- `200 {"leader_log_index": <index>}` — замена выполнена.
+- `404 {"error":"not_found"}` — ключа нет.
+- `412 {"error":"compare_failed"}` — `expected` не совпало, значение не изменено.
+
+### Lease-блокировки
+
+```http
+POST /lock
+Content-Type: application/json
+
+{"key":"job-1","owner_id":"worker-A","ttl":30}
+```
+
+Захватывает или продлевает аренду блокировки `key` для `owner_id` на `ttl` секунд (`0 < ttl <= 86400`). Лидер фиксирует абсолютное время истечения (`expiresAtEpochMs`) до записи в лог, поэтому все реплики применяют команду детерминированно. Пространство имён блокировок независимо от KV-ключей с тем же именем: блокировка не запрещает `/query` и `/cas`.
+
+- `200 {"leader_log_index": <index>}` — аренда захвачена или продлена.
+- `412 {"error":"lease_held"}` — активная аренда принадлежит другому владельцу.
+- `412 {"error":"owner_retired"}` — такой `owner_id` уже истёк/был освобождён; для нового захвата используйте новый уникальный токен.
+
+```http
+POST /release
+Content-Type: application/json
+
+{"key":"job-1","owner_id":"worker-A"}
+```
+
+- `200 {"leader_log_index": <index>}` — аренда освобождена.
+- `412 {"error":"owner_retired"}` — действующей аренды этого владельца нет.
+- `412 {"error":"lease_changed"}` — аренда уже принадлежит другому владельцу/изменилась.
 
 ### Примеры через curl (cmd.exe)
 
@@ -131,26 +182,25 @@ curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json
 curl -sS -X POST http://localhost:18080/query -H "Content-Type: application/json" -d "{\"key\":\"nothing\",\"value\":null}"
 ```
 
-Чтение по ключу (для отсутствующего ключа вернётся `404`):
+Чтение, лог, CAS и блокировки:
 
 ```cmd
 curl -sS "http://localhost:18080/query?key=greeting"
 curl -sS "http://localhost:18080/query?key=missing"
-```
-
-Список пользовательских команд лога (без NoOp и координат `index/term`):
-
-```cmd
 curl -sS http://localhost:18080/log
+curl -i -sS -X POST http://localhost:18080/cas -H "Content-Type: application/json" -d "{\"key\":\"greeting\",\"expected\":\"hello\",\"new\":\"hi\"}"
+curl -i -sS -X POST http://localhost:18080/lock -H "Content-Type: application/json" -d "{\"key\":\"job-1\",\"owner_id\":\"worker-A\",\"ttl\":30}"
+curl -i -sS -X POST http://localhost:18080/release -H "Content-Type: application/json" -d "{\"key\":\"job-1\",\"owner_id\":\"worker-A\"}"
 ```
 
-Запись на фолловере тоже работает: узел пересылает запрос лидеру (максимум один hop). При неизвестном лидере вернётся `503` с `leaderId`:
+Запись на фолловере не пересылается автоматически, а возвращает `307 Temporary Redirect` с `Location` на лидера:
 
 ```cmd
 curl -i -sS -X POST http://localhost:18081/query -H "Content-Type: application/json" -d "{\"key\":\"from-follower\",\"value\":1}"
+curl -i -sS -X POST http://localhost:18081/cas -H "Content-Type: application/json" -d "{\"key\":\"k\",\"expected\":1,\"new\":2}"
 ```
 
-> В PowerShell используй `curl.exe` и одинарные кавычки вокруг JSON: `-d '{"key":"greeting","value":"hello"}'`.
+> В PowerShell используй `curl.exe` (обычный `curl` — алиас для `Invoke-WebRequest`) и одинарные кавычки вокруг JSON: `-d '{"key":"greeting","value":"hello"}'`.
 
 ## API сырого лога Raft
 
@@ -164,18 +214,19 @@ Content-Type: application/json
 {"type":"PUT","key":"k","value":{"any":"json"}}
 ```
 
-Успешный ответ:
+Поддерживаемые `type`: `PUT`, `CAS`, `LOCK`, `RELEASE` (формат полей соответствует командам KV). Успешный ответ:
 
 ```json
 {"index":2,"term":1,"result":{"previousValue":null,"value":{"any":"json"},"index":2}}
 ```
 
 `index` и `term` — координаты записи в логе; `result` — непрозрачный результат state machine,
-который Raft API не интерпретирует (сейчас KV-машина возвращает `previousValue`/`value`/`index`).
-Ожидание apply пока сохранено в этом API и может быть убрано на следующем этапе.
+который Raft API не интерпретирует (KV-машина возвращает структуру `ApplyResult`).
+Ожидание apply сохранено в этом API и может быть убрано на следующем этапе.
 
 Фолловер отвечает `503 {"error": "...", "leaderId": "node-1"}` (без автоматического forward),
-неизвестный `type` или служебный `NOOP` — `400`, таймаут ожидания apply — `504`.
+неизвестный `type` или служебный `NOOP` — `400`, потеря лидерства во время ожидания apply — `409 entry_lost`,
+таймаут ожидания apply — `504`.
 `GET /raft/log` возвращает только пользовательские записи:
 `[{"index":2,"term":1,"payload":{"type":"PUT","key":"k","value":...}}]`; NoOp не показывается.
 Отдельного `GET /raft/kv` нет: чтение значения выполняется клиентским `GET /query`.
@@ -225,17 +276,29 @@ curl -i -sS -X POST http://localhost:18080/raft/log -H "Content-Type: applicatio
 ## Тесты
 
 ```bash
-mvn test    # 77 тестов в 19 классах, BUILD SUCCESS
+mvn test    # 87 тестов в 19 классах, BUILD SUCCESS
 ```
 
-Подробности о покрытии — в `docs/TEST-CONTEXT.md`.
+Maven-тесты работают in-memory, без реальных JVM, `.cmd`-скриптов и фиксированных портов. Подробности о покрытии — в `docs/TEST-CONTEXT.md`.
+
+Для ручной проверки на живых JVM/HTTP (Windows, из корня репозитория):
+
+```cmd
+scripts\tests\manual-all.cmd
+scripts\tests\manual-all.cmd -BasePort 28000 -PortStride 10
+scripts\tests\adhoc.cmd -h
+```
+
+`manual-*.cmd` — самодостаточные сценарии (сами поднимают/останавливают узлы на тестовых портах), `manual-all.cmd` запускает их параллельно на непересекающихся диапазонах портов и печатает PASS/FAIL, `adhoc.cmd` — быстрые проверки против уже запущенного кластера. Полный список и параметры — в `docs/TEST-CONTEXT.md`.
 
 ## Особенности
 
 - Каждый узел запускается в отдельном окне консоли Windows
 - Закрытие окна консоли = остановка узла
-- Логи только в консоль
+- Логи только в консоль: для `com.myraft` используется отдельный Raft-appender с MDC `[nodeId/term/role]`, для Spring/Tomcat — обычный appender без MDC
 - `start-cluster.cmd` вызывает `start-node.cmd` в цикле
 - Через флаг `--jvm` можно передавать любые JVM-параметры в запуск
-- Таймауты (`application.yml`): heartbeat — 200 мс, election — 500–700 мс, ожидание apply — 5000 мс
+- Таймауты (`application.yml`): heartbeat — 200 мс, election — 500–700 мс, ожидание apply — 5000 мс, ожидание readiness чтения — 5000 мс
 - Репликация (`application.yml`): не более `raft.replication-batch-size: 100` записей лога в одном `AppendEntries`/heartbeat; остаток догоняется следующими раундами
+- Персистятся `currentTerm`, `votedFor` и лог (`formatVersion=2`); `role`, `leaderId`, `commitIndex`, `lastApplied`, `nextIndex`/`matchIndex` — volatile и пересчитываются после рестарта
+- Снапшоты, pre-vote и динамическая конфигурация кластера не реализованы

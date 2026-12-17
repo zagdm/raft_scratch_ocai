@@ -62,22 +62,22 @@ cmd.exe /c "cd /d C:\temp\myraft-build && \"C:\Program Files\JetBrains\IntelliJ 
 искажается, поэтому в командах используется короткий путь `C:\Users\BCC9~1\...`.
 Сам каталог проекта (`my-raft`) — ASCII, короткое имя не требуется.
 
-Проект находится в git-репозитории (текущая ветка `feature/raft-replication-and-api`, origin: `https://github.com/zagdm/raft_scratch_ocai.git`); удалённые операции выполняются только по явному запросу.
+Проект находится в git-репозитории (текущая ветка `feature/distributed-lock`, origin: `https://github.com/zagdm/raft_scratch_ocai.git`); удалённые операции выполняются только по явному запросу.
 
 ## 5. Каталоги, создаваемые при работе
 
 | Каталог | Назначение |
 |---|---|
 | `target/` | сборка; `my-raft-0.0.1-SNAPSHOT.jar` (~20 МБ) + `.original` |
-| `data/` | состояние узлов `node-1.json … node-N.json` только в файловом режиме; скрипты каталог не создают, его создаёт `FileRaftStorage` при первой записи; в in-memory режиме папка не появляется |
+| `data/` | состояние узлов `node-1.json … node-N.json` только в файловом режиме; скрипты каталог не создают, его создаёт `FileRaftStorage` при первой записи; в in-memory режиме папка не появляется. Ручные файловые тесты создают временные файлы `node-1-file-storage-<port>.json` / `node-1-manual-all-<port>.json` и удаляют их после прогона |
 
 ## 6. Кодировки и файлы скриптов
 
 - Кодовая страница `cmd.exe` на машине — **866** (проверено `chcp`). Вывод Windows-команд в
   WSL поэтому выглядит «кракозябрами»; для чтения использовать
   `iconv -f cp866 -t utf-8`.
-- Файлы `scripts/*.cmd` обязаны быть **ASCII + CRLF** (проверка: `file scripts/*.cmd`).
-  LF-переводы и не-ASCII символы ломают разбор batch-файла.
+- Файлы `scripts/**/*.cmd` (`scripts/runtime/*.cmd`, `scripts/tests/*.cmd`) обязаны быть **ASCII + CRLF** (проверка: `file scripts/runtime/*.cmd scripts/tests/*.cmd`). LF-переводы и не-ASCII символы ломают разбор batch-файла.
+- PowerShell-реализации лежат в `scripts/tests/ps1/*.ps1` (UTF-8; запускаются через `.cmd`-оболочки или `powershell.exe -ExecutionPolicy Bypass -File`).
 - Кириллица допустима в `.md`, `.java` (UTF-8), но не в `.cmd`.
 
 ## 7. Особенности WSL ↔ Windows (грабли и обходы)
@@ -156,10 +156,13 @@ powershell.exe -NoProfile -Command "Set-Location 'C:\temp\myraft-build'; & 'C:\P
 |---|---|
 | По умолчанию (`start-cluster.cmd` без аргументов) | 8080, 8081, 8082 |
 | Тестовый прогон | 18080, 18081, 18082 |
+| `manual-all.cmd` (параллельно) | `BasePort + index*PortStride`, по умолчанию старт с 18080, шаг 10 (по 10 портов на сценарий, включая 5-узловой) |
+| Ручные сценарии | принимают `-BasePort`; проверены на `19080` и `28000` |
 
 Перед запуском порты должны быть свободны; `start-node.cmd` проверяет только состояние
-`LISTENING` (TIME_WAIT не считается занятостью). На момент снимка все перечисленные порты
-свободны, java-процессов нет.
+`LISTENING` (TIME_WAIT не считается занятостью). Ручные сценарии и `manual-all` сами останавливают
+слушающие процессы на своих портах при старте/ошибке; `stop-cluster.cmd` завершает все `java.exe`
+с `my-raft*.jar` в командной строке.
 
 ## 10. Воспроизведение сборки и проверки
 
@@ -179,7 +182,19 @@ C:\Users\BCC9~1\IdeaProjects\my-raft\scripts\runtime\start-node.cmd 2 3 18080
 
 # 5. Остановка всего
 C:\Users\BCC9~1\IdeaProjects\my-raft\scripts\runtime\stop-cluster.cmd
+
+# 6. Ручные live-сценарии (Windows, из корня репозитория)
+scripts\tests\manual-all.cmd
+scripts\tests\manual-all.cmd -BasePort 28000 -PortStride 10
+scripts\tests\manual-all.cmd -Filter "manual-cas-mismatch,manual-file-storage" -Sequential
+scripts\tests\adhoc.cmd -h
 ```
+
+`manual-all.cmd` по умолчанию запускает сценарии параллельно на непересекающихся диапазонах портов,
+логи пишет в `%TEMP%\myraft-tests\manual-all\<name>.log`, печатает сводку PASS/FAIL и возвращает
+код `0`/`1`. Справка: `scripts\tests\manual-all.cmd -h`, `scripts\tests\adhoc.cmd -h`.
+Для старта узла можно задать bind-адрес и host для peers/redirect: `start-node.cmd ... --address 0.0.0.0`
+(подробности — `README.md`).
 
 ## 11. Время старта кластера
 
@@ -194,7 +209,8 @@ C:\Users\BCC9~1\IdeaProjects\my-raft\scripts\runtime\stop-cluster.cmd
 
 Вывод: уборка кода/конфигурации сама по себе эффекта не дала; весь выигрыш (~2×) даёт
 `-XX:TieredStopAtLevel=1` (только C1 JIT — для heartbeats и выборов достаточно). Флаг задан
-по умолчанию в `start-node.cmd`, передача `--jvm "-XX:TieredStopAtLevel=4"` переопределяет его.
+по умолчанию в `start-node.cmd`, передача `--jvm "-XX:TieredStopAtLevel=4"` переопределяет его
+(дополнительные `--jvm`-флаги идут после дефолтного).
 Heap/GC-флаги (`-Xms64m -Xmx128m`, `-XX:+UseSerialGC`) и `-XX:ActiveProcessorCount=2` дали
 результат в пределах шума, поэтому не добавлены.
 

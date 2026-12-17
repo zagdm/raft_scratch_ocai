@@ -40,7 +40,7 @@ Maven в PATH отсутствует; на этой машине использ�
 | `MyRaftApplicationTests` | 1 | загрузка Spring-контекста приложения |
 | `api.StatusResponseJsonTest` | 1 | JSON `GET /status`, свойство `isLeader` |
 | `api.RawRaftLogApiTest` | 8 | `POST /raft/log` с сырым payload → `{index, term, result}`: непрозрачный результат KV (`previousValue`/`value`), JSON `null`, `503` с `leaderId` с фолловера и `leaderId=null` без лидера, `400` на неизвестный `type`/`NOOP`, `504` apply-timeout с догоном после рестарта; `GET /raft/log` с `payload` без NoOp после смены лидера/рестарта; round-trip JSON-типов |
-| `api.ClientApiTest` | 11 | клиентские `/query`, `/cas`, `/lock`, `/release`, `/log`: запись с `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, отсутствующий ключ `404 {"error":"not_found"}`, `/log` отдаёт применённые пользовательские PUT в порядке лога без NoOp/координат; CAS (`ok/not_found/compare_failed`, `null`-семантика, `422`); lock/release lease-семантика (`acquired/renewed/lease_held/lease_changed/owner_retired`, `leader_not_ready` до готовности лидера); FastAPI `422`, `307` redirect на лидера (без forward), `503 leader_unknown`, `503 apply_timeout`, ожидание readiness follower-а при чтении |
+| `api.ClientApiTest` | 11 | клиентские `/query`, `/cas`, `/lock`, `/release`, `/log`: запись с `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, отсутствующий ключ `404 {"error":"not_found"}`, `/log` отдаёт применённые пользовательские PUT в порядке лога без NoOp/координат; CAS (`ok/not_found/compare_failed`, `null`-семантика, `422`); lock/release lease-семантика (`lease_held`, `lease_changed`, `owner_retired`); FastAPI `422`, `307` redirect на лидера (без forward), `503 leader_unknown`, `503 apply_timeout`, ожидание readiness follower-а при чтении |
 | `api.forwarding.LeaderRequestForwarderTest` | 4 | пересылка на вычисленный URL лидера, заголовок `X-Raft-Forward-Hops`, неизменённый статус/тело ответа лидера и ошибка при неизвестном лидере (механизм сохранён) |
 | `raft.RaftElectionTest` | 3 | начальное состояние FOLLOWER, персистентность term/vote, восстановление состояния из storage |
 | `raft.RaftNodeElectionTest` | 1 | одиночный узел становится лидером без пиров |
@@ -89,7 +89,7 @@ Maven в PATH отсутствует; на этой машине использ�
 | `scripts/tests/manual-leader-failover.cmd` (`.ps1`) | Остановка лидера, ожидание нового лидера, запись/чтение после фейловера; затем рестарт старого лидера с пустым in-memory состоянием. | Новый лидер отличен от старого, значения читаются; старый лидер возвращается как follower, его `POST /query` даёт `307` с `Location` на нового лидера, после догонки он отдаёт закоммиченное значение. |
 | `scripts/tests/manual-follower-redirect.cmd` (`.ps1`) | `POST` на фолловере в `/query`, `/cas`, `/lock`, `/release` с отключённым следованием редиректам; затем проверка локального `/log` фолловера. | Все четыре вызова дают `307 Temporary Redirect` с `Location` на лидера (соответствующий путь); ключ не попадает в локальный `/log` фолловера. |
 | `scripts/tests/manual-cas-mismatch.cmd` (`.ps1`) | Один узел: записать `x=1`, выполнить CAS с неверным `expected`, затем с верным. | Неверный `expected` → `412 {"error":"compare_failed"}` и значение остаётся `1`; верный `expected` → `200`, значение становится `3`. |
-| `scripts/tests/manual-file-storage.cmd` (`.ps1`) | Один узел с `-Draft.storage.type=file`: записать `x=1`, `x=2`, остановить узел, убедиться в наличии `data\node-1.json`, перезапустить с тем же файлом. | Файл состояния создаётся; после рестарта `term` не откатывается, значение `x=2` и запись в `/log` восстанавливаются из лога. Файл удаляется до и после теста. |
+| `scripts/tests/manual-file-storage.cmd` (`.ps1`) | Один узел с `-Draft.storage.type=file`: записать `x=1`, `x=2`, остановить узел, убедиться в наличии файла состояния (по умолчанию `data\node-1-file-storage-<port>.json`), перезапустить с тем же файлом. | Файл состояния создаётся; после рестарта `term` не откатывается, значение `x=2` и запись в `/log` восстанавливаются из лога. Файл удаляется до и после теста. |
 
 Все самодостаточные сценарии принимают `-BasePort` и проверены на `19080` (включая 5-узловый): захардкоженных тестовых портов в них нет.
 
@@ -104,7 +104,7 @@ Maven в PATH отсутствует; на этой машине использ�
 .\scripts\tests\manual-all.cmd -h
 ```
 
-По умолчанию тесты идут **параллельно** на непересекающихся диапазонах портов (`BasePort + index*PortStride`, шаг по умолчанию 10). Лог каждого теста: `%TEMP%\myraft-tests\manual-all\<name>.log`. Код выхода: `0` если все PASS, `1` если есть FAIL. Для `manual-file-storage` раннер передаёт отдельный `-StateFile`, чтобы параллельные прогоны не конфликтовали за `data/node-1.json`.
+По умолчанию тесты идут **параллельно** на непересекающихся диапазонах портов (`BasePort + index*PortStride`, шаг по умолчанию 10). Лог каждого теста: `%TEMP%\myraft-tests\manual-all\<name>.log`. Код выхода: `0` если все PASS, `1` если есть FAIL. Для `manual-file-storage` раннер передаёт отдельный `-StateFile` (`data/node-1-manual-all-<basePort>.json`), чтобы параллельные прогоны не конфликтовали за общий файл; опции `-Sequential`, `-MaxParallel <N>`, `-Filter` и `-StartupTimeoutSec` описаны в `manual-all.cmd -h`.
 
 ### Ad-hoc скрипты (быстрые, для уже запущенного кластера)
 
@@ -114,7 +114,7 @@ Maven в PATH отсутствует; на этой машине использ�
 | Скрипт | Параметры (по умолчанию) | Что проверяет | Ожидаемый результат |
 |---|---|---|---|
 | `scripts/tests/ps1/adhoc-lock-query-cas.ps1` | `-BaseUrl http://localhost:18080` | Быстрая smoke-последовательность против выбранного узла: PUT → GET → LOCK → PUT while locked → CAS while locked → GET → RELEASE → PUT after unlock → CAS after unlock → GET. | Те же проверки, что в `manual-lock-query-cas`, но без автостарта кластера; удобно для ручного прогона на уже поднятых нодах. |
-| `scripts/tests/ps1/adhoc-load-writer.ps1` | `-LeaderUrl http://localhost:18080 -Start 11 -End 30 -DelayMs 200` | Фоновая запись пачки ключей (`kStart..kEnd`) на лидера через `POST /query` (запускается как PowerShell Job). | Возвращает статус/время каждой записи; при здоровом кворуме записи получают `200`. |
+| `scripts/tests/ps1/adhoc-load-writer.ps1` | `-LeaderUrl http://localhost:18080 -Start 11 -End 30 -DelayMs 200` | Фоновая запись пачки ключей (`kStart..kEnd`) на лидера через `POST /query` (запускается как PowerShell Job). | Печатает id job и сразу завершается; записи получают `200` при здоровом кворуме. Для фоновой нагрузки из `adhoc.cmd` удобнее `load-poll-follower` (выполняет нагрузку и опрашивает follower) либо запуск из постоянной PowerShell-сессии с `Get-Job`/`Receive-Job`. |
 | `scripts/tests/ps1/adhoc-load-poll-follower.ps1` | `-LeaderUrl http://localhost:18080 -FollowerUrl http://localhost:18081 -Start 32 -End 80 -DelayMs 100 -PollCount 40 -PollIntervalSec 1` | Нагрузка на лидера (`kStart..kEnd`) + параллельный опрос follower (`/status`, `/log`) с заданным интервалом. | Видно продвижение follower’а (рост `logCount`, появление ключей), итоговая сводка `ok/503/other` по нагрузке. Полезен для наблюдения догонки под нагрузкой на уже запущенном кластере. |
 
 Примечания:
