@@ -93,6 +93,19 @@ Maven в PATH отсутствует; на этой машине использ�
 
 Все самодостаточные сценарии принимают `-BasePort` и проверены на `19080` (включая 5-узловый): захардкоженных тестовых портов в них нет.
 
+### Запуск всех manual-тестов
+
+`scripts/tests/manual-all.cmd` (оболочка над `ps1/manual-all.ps1`) запускает все self-contained manual-сценарии и печатает итоговую сводку PASS/FAIL.
+
+```powershell
+.\scripts\tests\manual-all.cmd
+.\scripts\tests\manual-all.cmd -BasePort 28000 -PortStride 10
+.\scripts\tests\manual-all.cmd -Filter "manual-cas-mismatch,manual-file-storage" -Sequential
+.\scripts\tests\manual-all.cmd -h
+```
+
+По умолчанию тесты идут **параллельно** на непересекающихся диапазонах портов (`BasePort + index*PortStride`, шаг по умолчанию 10). Лог каждого теста: `%TEMP%\myraft-tests\manual-all\<name>.log`. Код выхода: `0` если все PASS, `1` если есть FAIL. Для `manual-file-storage` раннер передаёт отдельный `-StateFile`, чтобы параллельные прогоны не конфликтовали за `data/node-1.json`.
+
 ### Ad-hoc скрипты (быстрые, для уже запущенного кластера)
 
 Не поднимают кластер сами; ожидают уже работающий кластер. Адреса/диапазоны передаются параметрами (есть значения по умолчанию).

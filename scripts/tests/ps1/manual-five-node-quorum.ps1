@@ -25,9 +25,19 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $ports = @()
 for ($n = 1; $n -le $TotalNodes; $n++) { $ports += ($BasePort + $n - 1) }
 
+$script:TestPorts = $ports
 function Write-Step($msg) { Write-Host "`n== $msg ==" -ForegroundColor Cyan }
 function Info($msg) { Write-Host "  $msg" -ForegroundColor DarkGray }
-function Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; exit 1 }
+function Stop-TestPorts {
+  $portsToStop = @()
+  if (Get-Variable -Name TestPorts -Scope Script -ErrorAction SilentlyContinue) { $portsToStop = @($script:TestPorts) }
+  foreach ($p in $portsToStop) {
+    Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue |
+      Select-Object -ExpandProperty OwningProcess -Unique |
+      ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+  }
+}
+function Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; Stop-TestPorts; exit 1 }
 function Expect($name, $cond, $actual) {
   if ($cond) { Write-Host "  [OK] $name" -ForegroundColor Green; return $true }
   Write-Host "  [BAD] $name`n        actual: $actual" -ForegroundColor Red; return $false
@@ -84,9 +94,10 @@ function Start-Node($n, $total, $basePort) {
   $argList = @('/d','/s','/c', ('"' + $command + '"'))
   $logDir = Join-Path $env:TEMP 'myraft-tests'
   New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+  $logSuffix = "$n-$basePort"
   Start-Process -FilePath 'cmd.exe' -ArgumentList $argList -WorkingDirectory $repo `
-    -RedirectStandardOutput (Join-Path $logDir "start-node-$n.out.log") `
-    -RedirectStandardError (Join-Path $logDir "start-node-$n.err.log") | Out-Null
+    -RedirectStandardOutput (Join-Path $logDir "start-node-$logSuffix.out.log") `
+    -RedirectStandardError (Join-Path $logDir "start-node-$logSuffix.err.log") | Out-Null
 }
 
 Write-Step "Cleanup and start $TotalNodes nodes"

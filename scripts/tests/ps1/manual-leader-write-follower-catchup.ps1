@@ -23,7 +23,16 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 
 function Write-Step($msg) { Write-Host "`n== $msg ==" -ForegroundColor Cyan }
 function Info($msg) { Write-Host "  $msg" -ForegroundColor DarkGray }
-function Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; exit 1 }
+function Stop-TestPorts {
+  $portsToStop = @()
+  if (Get-Variable -Name TestPorts -Scope Script -ErrorAction SilentlyContinue) { $portsToStop = @($script:TestPorts) }
+  foreach ($p in $portsToStop) {
+    Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue |
+      Select-Object -ExpandProperty OwningProcess -Unique |
+      ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+  }
+}
+function Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; Stop-TestPorts; exit 1 }
 
 function Invoke-Json($method, $uri, $body=$null, $timeoutSec=10) {
   try {
@@ -101,6 +110,7 @@ function Expect($name, $cond, $actual) {
 }
 
 $allPorts = @($BasePort, ($BasePort+1), ($BasePort+2))
+$script:TestPorts = $allPorts
 # Slow elections/heartbeats + batch-size=1 make catch-up observable.
 $jvm = '-Draft.election-timeout-min-ms=2000 -Draft.election-timeout-max-ms=3000 -Draft.heartbeat-interval-ms=300 -Draft.replication-batch-size=1 -Draft.client.read-timeout-ms=5000'
 $allOk = $true

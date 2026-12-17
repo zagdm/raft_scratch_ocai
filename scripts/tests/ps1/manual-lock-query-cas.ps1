@@ -22,10 +22,20 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $startNode = Join-Path $repo 'scripts\runtime\start-node.cmd'
 $ports = @($BasePort, ($BasePort + 1))
+$script:TestPorts = $ports
 
 function Write-Step($msg) { Write-Host "`n== $msg ==" -ForegroundColor Cyan }
 function Info($msg) { Write-Host "  $msg" -ForegroundColor DarkGray }
-function Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; exit 1 }
+function Stop-TestPorts {
+  $portsToStop = @()
+  if (Get-Variable -Name TestPorts -Scope Script -ErrorAction SilentlyContinue) { $portsToStop = @($script:TestPorts) }
+  foreach ($p in $portsToStop) {
+    Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue |
+      Select-Object -ExpandProperty OwningProcess -Unique |
+      ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+  }
+}
+function Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; Stop-TestPorts; exit 1 }
 
 function Invoke-Json($method, $uri, $body=$null) {
   try {

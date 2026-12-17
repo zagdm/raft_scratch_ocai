@@ -40,24 +40,42 @@ if defined ERR (
   goto :usage
 )
 
-rem ---- parse extra jvm args (--jvm "...") ----
-rem Everything after --jvm / --jvm-args is treated as JVM options. This also
-rem keeps flags working when they are forwarded unquoted by start-cluster.cmd.
+rem ---- parse extra args ----
+rem --address / --host sets listen address, peer URLs and node-url redirects.
+rem Everything after --jvm / --jvm-args is treated as JVM options (except
+rem --address/--host/--dry-run, which are still recognized).
 rem C1-only JIT is enough for heartbeats and cuts startup time roughly in half.
 rem Extra --jvm flags go after this, so they can override the default.
 set "JVM_DEFAULT=-XX:TieredStopAtLevel=1"
 set "JVM_EXTRA="
 set "DRY_RUN="
+set "ADDR="
+set "URL_HOST=localhost"
 shift & shift & shift
 :parse_args
 if "%~1"=="" goto :args_done
 if /I "%~1"=="--jvm" goto :collect_jvm
 if /I "%~1"=="--jvm-args" goto :collect_jvm
-if /I "%~1"=="--dry-run" (
-  set "DRY_RUN=1"
-  shift
-  goto :parse_args
+if /I "%~1"=="--dry-run" goto :set_dry_run
+if /I "%~1"=="--address" goto :set_address
+if /I "%~1"=="--host" goto :set_address
+shift
+goto :parse_args
+
+:set_dry_run
+set "DRY_RUN=1"
+shift
+goto :parse_args
+
+:set_address
+shift
+if "%~1"=="" (
+  echo ERROR: --address requires a value.
+  popd >nul
+  exit /b 1
 )
+set "ADDR=%~1"
+set "URL_HOST=%~1"
 shift
 goto :parse_args
 
@@ -65,12 +83,27 @@ goto :parse_args
 shift
 :collect_jvm_loop
 if "%~1"=="" goto :args_done
-if /I "%~1"=="--dry-run" (
-  set "DRY_RUN=1"
-  shift
-  goto :collect_jvm_loop
-)
+if /I "%~1"=="--dry-run" goto :collect_dry_run
+if /I "%~1"=="--address" goto :collect_address
+if /I "%~1"=="--host" goto :collect_address
 set "JVM_EXTRA=%JVM_EXTRA% %~1"
+shift
+goto :collect_jvm_loop
+
+:collect_dry_run
+set "DRY_RUN=1"
+shift
+goto :collect_jvm_loop
+
+:collect_address
+shift
+if "%~1"=="" (
+  echo ERROR: --address requires a value.
+  popd >nul
+  exit /b 1
+)
+set "ADDR=%~1"
+set "URL_HOST=%~1"
 shift
 goto :collect_jvm_loop
 :args_done
@@ -137,11 +170,15 @@ if not errorlevel 1 (
 )
 
 set "PEERS="
+set "NODE_URLS="
 for /L %%j in (1,1,%NODES%) do (
+  set /a "PEER_PORT=%BASE_PORT%+%%j-1"
   if not "%%j"=="%NODE%" (
-    set /a "PEER_PORT=%BASE_PORT%+%%j-1"
-    if defined PEERS ( set "PEERS=!PEERS!,http://localhost:!PEER_PORT!" ) else ( set "PEERS=http://localhost:!PEER_PORT!" )
+    if defined PEERS ( set "PEERS=!PEERS!,http://!URL_HOST!:!PEER_PORT!" ) else ( set "PEERS=http://!URL_HOST!:!PEER_PORT!" )
   )
+  rem cluster.node-urls must contain every node (LeaderRequestForwarder also
+  rem resolves the current node id and uses it for redirects).
+  set "NODE_URLS=!NODE_URLS! -Dcluster.node-urls.node-%%j=http://!URL_HOST!:!PEER_PORT!"
 )
 
 set /a RUNNING=0
@@ -158,16 +195,19 @@ set "STATE=%DATA_DIR%\node-%NODE%.json"
 if not exist "%STATE%" echo note: %STATE% not found, node-%NODE% will start with term 0
 
 if defined PEERS (
-  echo Starting raft-node-%NODE% on port %PORT% peers: %PEERS%
+  echo Starting raft-node-%NODE% on %URL_HOST%:%PORT% peers: %PEERS%
 ) else (
-  echo Starting raft-node-%NODE% on port %PORT% without peers
+  echo Starting raft-node-%NODE% on %URL_HOST%:%PORT% without peers
 )
 echo Running peers: %RUNNING%/%PEER_TOTAL%
 
+set "ADDR_ARG="
+if defined ADDR set "ADDR_ARG= -Dserver.address=%ADDR%"
+
 if not defined DRY_RUN goto :do_start
 echo Command:
-if defined PEERS echo   "%JAVA_BIN%" -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE% -Dcluster.peers=%PEERS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
-if not defined PEERS echo   "%JAVA_BIN%" -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
+if defined PEERS echo   "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE% -Dcluster.peers=%PEERS%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
+if not defined PEERS echo   "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
 echo Dry run: node was not started.
 popd >nul
 exit /b 0
@@ -176,12 +216,12 @@ exit /b 0
 rem Do not create DATA_DIR here: in-memory mode needs no files/directory.
 rem FileRaftStorage creates the parent directory itself on first persist (file mode only).
 if defined PEERS (
-  start "raft-node-%NODE%" "%JAVA_BIN%" -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE% -Dcluster.peers=%PEERS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
+  start "raft-node-%NODE%" "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE% -Dcluster.peers=%PEERS%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
 ) else (
-  start "raft-node-%NODE%" "%JAVA_BIN%" -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
+  start "raft-node-%NODE%" "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
 )
 
-echo Status: curl http://localhost:%PORT%/status
+echo Status: curl http://%URL_HOST%:%PORT%/status
 echo Close the "raft-node-%NODE%" window to stop this node.
 popd >nul
 exit /b 0
@@ -199,17 +239,21 @@ exit /b 0
 
 :usage
 echo.
-echo Usage: start-node.cmd ^<node^> [total-nodes] [base-port] [--jvm "..."] [--jvm-args "..."] [--dry-run]
+echo Usage: start-node.cmd ^<node^> [total-nodes] [base-port] [--address ^<host^>] [--jvm "..."] [--dry-run]
 echo.
 echo   node         node number, e.g. 2 or node-2 (required)
 echo   total-nodes  cluster size used to build the peers list (default 3)
 echo   base-port    port of node 1 (default 8080)
+echo   --address    listen address and host used in peer/node-url links (default localhost)
+echo                sets -Dserver.address (only when given), -Dcluster.peers, -Dcluster.node-urls.node-N
+echo   --host       alias for --address
 echo   --jvm        extra JVM args passed directly to java before -jar
 echo   --dry-run    print the java command instead of starting the node
 echo.
 echo Examples:
 echo   start-node.cmd 2
 echo   start-node.cmd 2 3 18080
+echo   start-node.cmd 2 3 18080 --address 0.0.0.0
 echo   start-node.cmd 2 3 18080 --jvm "-Draft.storage.type=memory"
 echo.
 popd >nul

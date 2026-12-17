@@ -99,16 +99,20 @@ exit /b 0
 
 :usage
 echo.
-echo Usage: start-cluster.cmd [total-nodes] [base-port] [--jvm "..."] [--jvm-args "..."] [--dry-run]
+echo Usage: start-cluster.cmd [total-nodes] [base-port] [--address ^<host^>] [--jvm "..."] [--dry-run]
 echo.
 echo   total-nodes  number of nodes to start (default 3)
 echo   base-port    port of node 1, node N uses base-port + N - 1 (default 8080)
+echo   --address    listen address and host used in peer/node-url links (default localhost)
+echo                forwarded to each node: server.address, cluster.peers, cluster.node-urls.node-N
+echo   --host       alias for --address
 echo   --jvm        extra JVM args passed directly to java before -jar (forwarded to each node)
 echo   --dry-run    print the java command for each node instead of starting the cluster
 echo.
 echo Examples:
 echo   start-cluster.cmd
 echo   start-cluster.cmd 5 9000
+echo   start-cluster.cmd 3 18080 --address 0.0.0.0
 echo   start-cluster.cmd 3 18080 --jvm "-Draft.storage.type=memory"
 echo.
 popd >nul

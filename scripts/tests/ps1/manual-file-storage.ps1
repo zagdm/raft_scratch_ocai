@@ -1,18 +1,20 @@
 param(
   [int]$BasePort = 18080,
   [int]$StartupTimeoutSec = 60,
+  [string]$StateFile = '',
   [Alias('h','?')][switch]$Help
 )
 
 if ($Help) {
   Write-Host "manual-file-storage.ps1 - self-contained live cluster test (starts/stops a single node)."
-  Write-Host "Runs one node with -Draft.storage.type=file, writes x=1 then x=2, stops it, verifies data/node-1.json exists, restarts it with the same file."
+  Write-Host "Runs one node with -Draft.storage.type=file, writes x=1 then x=2, stops it, verifies the state file exists, restarts it with the same file."
   Write-Host "Checks that term is not rolled back and the committed KV value and log entries are restored by replay."
   Write-Host "The state file is removed before and after the test."
   Write-Host ""
   Write-Host "Params:"
   Write-Host "  -BasePort <int>          HTTP port (default: 18080)"
   Write-Host "  -StartupTimeoutSec <int> Leader wait timeout, seconds (default: 60)"
+  Write-Host "  -StateFile <path>        State file path (default: data/node-1.json, relative to repo root)"
   Write-Host "  -Help, -h                Show this help"
   exit 0
 }
@@ -20,12 +22,32 @@ if ($Help) {
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $port = $BasePort
-$stateFile = Join-Path $repo 'data\node-1.json'
-$jvm = '-Draft.storage.type=file'
+$script:TestPorts = @($port)
+# Default to a repo-relative path (ASCII-safe) to avoid cmd quoting issues with
+# Cyrillic/spaces in the full repo path when passed through start-node.cmd --jvm.
+if ([string]::IsNullOrWhiteSpace($StateFile)) { $StateFile = "data\node-1-file-storage-$port.json" }
+$stateFile = if ([System.IO.Path]::IsPathRooted($StateFile)) { $StateFile } else { Join-Path $repo $StateFile }
+# Pass a repo-relative path to JVM when possible (working dir is repo root).
+$storagePathForJvm = $stateFile
+$repoPrefix = $repo.TrimEnd('\') + '\'
+if ($storagePathForJvm.StartsWith($repoPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+  $storagePathForJvm = $storagePathForJvm.Substring($repoPrefix.Length)
+}
+$storagePathForJvm = $storagePathForJvm -replace '\\','/'
+$jvm = "-Draft.storage.type=file -Draft.storage-path=$storagePathForJvm"
 
 function Write-Step($msg) { Write-Host "`n== $msg ==" -ForegroundColor Cyan }
 function Info($msg) { Write-Host "  $msg" -ForegroundColor DarkGray }
-function Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; exit 1 }
+function Stop-TestPorts {
+  $portsToStop = @()
+  if (Get-Variable -Name TestPorts -Scope Script -ErrorAction SilentlyContinue) { $portsToStop = @($script:TestPorts) }
+  foreach ($p in $portsToStop) {
+    Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue |
+      Select-Object -ExpandProperty OwningProcess -Unique |
+      ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+  }
+}
+function Fail($msg) { Write-Host "FAIL: $msg" -ForegroundColor Red; Stop-TestPorts; exit 1 }
 function Expect($name, $cond, $actual) {
   if ($cond) { Write-Host "  [OK] $name" -ForegroundColor Green; return $true }
   Write-Host "  [BAD] $name`n        actual: $actual" -ForegroundColor Red; return $false
@@ -67,19 +89,21 @@ function Start-Node($n, $total, $basePort, $jvmExtra) {
   # cmd /s /c with one quoted command string: preserves '=' in -Dfoo=bar flags.
   $command = '"scripts\runtime\start-node.cmd" {0} {1} {2}' -f $n, $total, $basePort
   if (-not [string]::IsNullOrWhiteSpace($jvmExtra)) {
-    $command += ' --jvm'
-    foreach ($flag in ($jvmExtra -split '\s+')) { $command += ' "' + $flag + '"' }
+    # Quote the flags as one --jvm value for cmd /s /c. start-node.cmd forwards
+    # them unmodified to java, preserving '=' in -Dfoo=bar properties.
+    $command += ' --jvm "' + $jvmExtra.Trim() + '"'
   }
   $argList = @('/d','/s','/c', ('"' + $command + '"'))
   $logDir = Join-Path $env:TEMP 'myraft-tests'
   New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+  $logSuffix = "$n-$basePort"
   Start-Process -FilePath 'cmd.exe' -ArgumentList $argList -WorkingDirectory $repo `
-    -RedirectStandardOutput (Join-Path $logDir "start-node-$n.out.log") `
-    -RedirectStandardError (Join-Path $logDir "start-node-$n.err.log") | Out-Null
+    -RedirectStandardOutput (Join-Path $logDir "start-node-$logSuffix.out.log") `
+    -RedirectStandardError (Join-Path $logDir "start-node-$logSuffix.err.log") | Out-Null
 }
 
 Write-Step "Cleanup and start node with file storage on port $port"
-Stop-NodePort $port
+Stop-TestPorts
 Start-Sleep -Seconds 1
 if (Test-Path $stateFile) { Remove-Item $stateFile -Force }
 Start-Node 1 1 $port $jvm
@@ -119,7 +143,7 @@ $hasX = [bool](@($arr | Where-Object { $_.key -eq 'x' }).Count)
 $allOk = (Expect "committed entry restored in /log" $hasX "count=$($arr.Count)") -and $allOk
 
 Write-Step "Cleanup"
-Stop-NodePort $port
+Stop-TestPorts
 Start-Sleep -Milliseconds 500
 if (Test-Path $stateFile) { Remove-Item $stateFile -Force }
 
