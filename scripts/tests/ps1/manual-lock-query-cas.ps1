@@ -7,8 +7,8 @@ param(
 
 if ($Help) {
   Write-Host "manual-lock-query-cas.ps1 - self-contained live cluster test (starts/stops nodes)."
-  Write-Host "Starts 2 of N nodes, then checks: PUT/GET, LOCK, PUT+CAS while lock held, conflicting LOCK (other owner), RELEASE, PUT+CAS after unlock, final GET."
-  Write-Host "Shows that KV (/query,/cas) is independent from lease lock namespace; conflicting lock returns 412 lease_held."
+  Write-Host "Starts 2 of N nodes, then checks: PUT/GET for string+object, LOCK/renew, PUT+CAS while lock held, conflicting LOCK, wrong-owner release, RELEASE/retired release, PUT+CAS after unlock."
+  Write-Host "Shows KV (/query,/cas) independence from lease namespace and CAS/lock error cases (compare_failed, lease_held, lease_changed, owner_retired)."
   Write-Host ""
   Write-Host "Params:"
   Write-Host "  -BasePort <int>          Base HTTP port (default: 18080; uses BasePort, BasePort+1)"
@@ -129,50 +129,72 @@ Write-Host "  leader: http://localhost:$leaderPort"
 $base = "http://localhost:$leaderPort"
 $allOk = $true
 
-Write-Step "1. POST /query (write initial value)"
+Write-Step "1. POST /query (write initial values: string + object)"
 $r = Invoke-Json 'POST' "$base/query" '{"key":"res","value":1}'
 $allOk = (Expect "status 200" ($r.status -eq 200) $r.status) -and $allOk
 $allOk = (Expect "leader_log_index present" ($null -ne $r.body.leader_log_index) $r.json) -and $allOk
+$r = Invoke-Json 'POST' "$base/query" '{"key":"cfg","value":{"mode":"init","retries":1}}'
+$allOk = (Expect "cfg write status 200" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
 
-Write-Step "2. GET /query (read initial value)"
+Write-Step "2. GET /query (read initial values)"
 $r = Invoke-Json 'GET' "$base/query?key=res"
-$allOk = (Expect "value == 1" ($r.status -eq 200 -and $r.body.value -eq 1) $r.json) -and $allOk
+$allOk = (Expect "res == 1" ($r.status -eq 200 -and $r.body.value -eq 1) $r.json) -and $allOk
+$r = Invoke-Json 'GET' "$base/query?key=cfg"
+$cfgOk = ($r.status -eq 200 -and $r.body.value.mode -eq 'init' -and [int]$r.body.value.retries -eq 1)
+$allOk = (Expect "cfg object round-trips" $cfgOk $r.json) -and $allOk
 
-Write-Step "3. POST /lock (acquire lock)"
+Write-Step "3. POST /lock (acquire lock res by o1)"
 $r = Invoke-Json 'POST' "$base/lock" '{"key":"res","owner_id":"o1","ttl":30}'
-$allOk = (Expect "status 200" ($r.status -eq 200) $r.status) -and $allOk
+$allOk = (Expect "status 200" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
 
-Write-Step "4. POST /query while lock is held (KV namespace independent)"
+Write-Step "4. POST /lock renew by same owner"
+$r = Invoke-Json 'POST' "$base/lock" '{"key":"res","owner_id":"o1","ttl":30}'
+$allOk = (Expect "renew status 200" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
+
+Write-Step "5. POST /query while lock is held (KV namespace independent)"
 $r = Invoke-Json 'POST' "$base/query" '{"key":"res","value":2}'
 $allOk = (Expect "status 200 (PUT not blocked by lock)" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
 
-Write-Step "5. POST /lock by another owner while lock is held"
+Write-Step "6. POST /lock by another owner while lock is held"
 $r = Invoke-Json 'POST' "$base/lock" '{"key":"res","owner_id":"o2","ttl":30}'
 $allOk = (Expect "status 412 lease_held" ($r.status -eq 412 -and $r.body.error -eq 'lease_held') ("status=$($r.status) body=$($r.text)")) -and $allOk
 
-Write-Step "6. POST /cas while lock is held (KV namespace independent)"
+Write-Step "7. POST /cas while lock is held (independent) + mismatched CAS"
+$r = Invoke-Json 'POST' "$base/cas" '{"key":"res","expected":999,"new":-1}'
+$allOk = (Expect "CAS mismatch 412 compare_failed" ($r.status -eq 412 -and $r.body.error -eq 'compare_failed') ("status=$($r.status) body=$($r.text)")) -and $allOk
 $r = Invoke-Json 'POST' "$base/cas" '{"key":"res","expected":2,"new":3}'
-$allOk = (Expect "status 200 (CAS not blocked by lock)" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
+$allOk = (Expect "CAS success 200 (not blocked by lock)" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
 
-Write-Step "7. GET /query after writes while lock is held"
+Write-Step "8. GET /query after writes while lock is held"
 $r = Invoke-Json 'GET' "$base/query?key=res"
 $allOk = (Expect "value == 3" ($r.status -eq 200 -and $r.body.value -eq 3) $r.json) -and $allOk
 
-Write-Step "8. POST /release"
+Write-Step "9. POST /release wrong owner while held"
+$r = Invoke-Json 'POST' "$base/release" '{"key":"res","owner_id":"o2"}'
+$allOk = (Expect "status 412 lease_changed" ($r.status -eq 412 -and $r.body.error -eq 'lease_changed') ("status=$($r.status) body=$($r.text)")) -and $allOk
+
+Write-Step "10. POST /release by owner"
 $r = Invoke-Json 'POST' "$base/release" '{"key":"res","owner_id":"o1"}'
-$allOk = (Expect "status 200" ($r.status -eq 200) $r.status) -and $allOk
-
-Write-Step "9. POST /query after unlock"
-$r = Invoke-Json 'POST' "$base/query" '{"key":"res","value":10}'
-$allOk = (Expect "status 200" ($r.status -eq 200) $r.status) -and $allOk
-
-Write-Step "10. POST /cas after unlock"
-$r = Invoke-Json 'POST' "$base/cas" '{"key":"res","expected":10,"new":11}'
 $allOk = (Expect "status 200" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
 
-Write-Step "11. GET /query final"
+Write-Step "11. POST /release again (retired owner token)"
+$r = Invoke-Json 'POST' "$base/release" '{"key":"res","owner_id":"o1"}'
+$allOk = (Expect "status 412 owner_retired" ($r.status -eq 412 -and $r.body.error -eq 'owner_retired') ("status=$($r.status) body=$($r.text)")) -and $allOk
+
+Write-Step "12. POST /query + /cas after unlock (independent key still readable)"
+$r = Invoke-Json 'POST' "$base/query" '{"key":"res","value":10}'
+$allOk = (Expect "PUT after unlock 200" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
+$r = Invoke-Json 'POST' "$base/cas" '{"key":"res","expected":10,"new":11}'
+$allOk = (Expect "CAS after unlock 200" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
+$r = Invoke-Json 'POST' "$base/cas" '{"key":"cfg","expected":{"mode":"init","retries":1},"new":{"mode":"armed","retries":2}}'
+$allOk = (Expect "CAS object key 200" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
+
+Write-Step "13. GET /query final values"
 $r = Invoke-Json 'GET' "$base/query?key=res"
-$allOk = (Expect "value == 11" ($r.status -eq 200 -and $r.body.value -eq 11) $r.json) -and $allOk
+$allOk = (Expect "res == 11" ($r.status -eq 200 -and $r.body.value -eq 11) $r.json) -and $allOk
+$r = Invoke-Json 'GET' "$base/query?key=cfg"
+$cfgOk = ($r.status -eq 200 -and $r.body.value.mode -eq 'armed' -and [int]$r.body.value.retries -eq 2)
+$allOk = (Expect "cfg updated" $cfgOk $r.json) -and $allOk
 
 Write-Step "Cleanup"
 foreach ($p in $ports) {

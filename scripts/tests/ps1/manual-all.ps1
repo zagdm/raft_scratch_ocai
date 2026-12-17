@@ -41,6 +41,7 @@ $tests = @(
   @{ Name = 'manual-leader-write-follower-catchup'; Script = 'manual-leader-write-follower-catchup.ps1'; NeedsStartupTimeout = $true; ExtraArgs = @() }
   @{ Name = 'manual-load-follower-catchup';    Script = 'manual-load-follower-catchup.ps1';    NeedsStartupTimeout = $true;  ExtraArgs = @() }
   @{ Name = 'manual-lock-query-cas';            Script = 'manual-lock-query-cas.ps1';            NeedsStartupTimeout = $true;  ExtraArgs = @() }
+  @{ Name = 'manual-lock-ttl';                  Script = 'manual-lock-ttl.ps1';                  NeedsStartupTimeout = $true;  ExtraArgs = @() }
   @{ Name = 'manual-five-node-quorum';         Script = 'manual-five-node-quorum.ps1';         NeedsStartupTimeout = $true;  ExtraArgs = @() }
 )
 
