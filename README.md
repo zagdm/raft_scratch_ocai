@@ -120,7 +120,7 @@ GET /query?key=greeting
 
 ### Список записей лога
 
-`GET /log` отдаёт все пользовательские `PUT`-команды в порядке индекса лога (включая повторные записи по одному ключу); NoOp, CAS и lock/release-команды и координаты `index`/`term` не включаются:
+`GET /log` отдаёт все применённые пользовательские `PUT`-команды в порядке индекса лога (`index <= lastApplied`; включая повторные записи по одному ключу); NoOp, CAS и lock/release-команды и координаты `index`/`term` не включаются:
 
 ```json
 [{"key":"greeting","value":"hello"}]
@@ -139,7 +139,7 @@ Content-Type: application/json
 
 - `200 {"leader_log_index": <index>}` — замена выполнена.
 - `404 {"error":"not_found"}` — ключа нет.
-- `412 {"error":"compare_failed"}` — `expected` не совпало, значение не изменено.
+- `412 {"error":"mismatch"}` — `expected` не совпало, значение не изменено.
 
 ### Lease-блокировки
 
@@ -276,10 +276,10 @@ curl -i -sS -X POST http://localhost:18080/raft/log -H "Content-Type: applicatio
 ## Тесты
 
 ```bash
-mvn test    # 87 тестов в 19 классах, BUILD SUCCESS
+mvn test    # 89 тестов в 23 классах, BUILD SUCCESS
 ```
 
-Maven-тесты работают in-memory, без реальных JVM, `.cmd`-скриптов и фиксированных портов. Подробности о покрытии — в `docs/TEST-CONTEXT.md`.
+Maven-тесты не запускают `.cmd`-скрипты и JAR; один smoke-тест поднимает три Spring Boot-контекста на случайных портах, остальные работают in-memory. Подробности о покрытии — в `docs/TEST-CONTEXT.md`.
 
 Для ручной проверки на живых JVM/HTTP (Windows, из корня репозитория):
 
@@ -298,7 +298,7 @@ scripts\tests\adhoc.cmd -h
 - Логи только в консоль: для `com.myraft` используется отдельный Raft-appender с MDC `[nodeId/term/role]`, для Spring/Tomcat — обычный appender без MDC
 - `start-cluster.cmd` вызывает `start-node.cmd` в цикле
 - Через флаг `--jvm` можно передавать любые JVM-параметры в запуск
-- Таймауты (`application.yml`): heartbeat — 200 мс, election — 500–700 мс, ожидание apply — 5000 мс, ожидание readiness чтения — 5000 мс
-- Репликация (`application.yml`): не более `raft.replication-batch-size: 100` записей лога в одном `AppendEntries`/heartbeat; остаток догоняется следующими раундами
+- Таймауты (`application.yml`): heartbeat — 200 мс, election — 750–1050 мс, Raft RPC connect/read — 1000/10000 мс (большие значения лога и fsync), ожидание apply — 15000 мс, ожидание readiness чтения — 10000 мс
+- Репликация (`application.yml`): не более `raft.replication-batch-size: 500` записей лога в одном `AppendEntries`/heartbeat; остаток догоняется следующими раундами
 - Персистятся `currentTerm`, `votedFor` и лог (`formatVersion=2`); `role`, `leaderId`, `commitIndex`, `lastApplied`, `nextIndex`/`matchIndex` — volatile и пересчитываются после рестарта
 - Снапшоты, pre-vote и динамическая конфигурация кластера не реализованы

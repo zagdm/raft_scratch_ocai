@@ -6,7 +6,7 @@ param(
 
 if ($Help) {
   Write-Host "manual-cas-mismatch.ps1 - self-contained live cluster test (starts/stops a single node)."
-  Write-Host "Checks CAS failure and success: write x=1; CAS expected=2 -> 412 compare_failed with value unchanged; CAS expected=1 -> 200 with value 3."
+  Write-Host "Checks CAS failure and success: write x=1; CAS expected=2 -> 412 mismatch with value unchanged; CAS expected=1 -> 200 with value 3."
   Write-Host ""
   Write-Host "Params:"
   Write-Host "  -BasePort <int>          HTTP port (default: 18080)"
@@ -92,9 +92,9 @@ Write-Step "1. PUT x=1"
 $r = Invoke-Json 'POST' "$base/query" '{"key":"x","value":1}'
 $allOk = (Expect "status 200" ($r.status -eq 200) "status=$($r.status) body=$($r.text)") -and $allOk
 
-Write-Step "2. CAS expected=2 -> 412 compare_failed"
+Write-Step "2. CAS expected=2 -> 412 mismatch"
 $r = Invoke-Json 'POST' "$base/cas" '{"key":"x","expected":2,"new":3}'
-$allOk = (Expect "status 412 compare_failed" ($r.status -eq 412 -and $r.body.error -eq 'compare_failed') "status=$($r.status) body=$($r.text)") -and $allOk
+$allOk = (Expect "status 412 mismatch" ($r.status -eq 412 -and $r.body.error -eq 'mismatch') "status=$($r.status) body=$($r.text)") -and $allOk
 
 Write-Step "3. Value unchanged after failed CAS"
 $r = Invoke-Json 'GET' "$base/query?key=x"

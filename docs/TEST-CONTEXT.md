@@ -3,8 +3,9 @@
 Актуально для текущего состояния: Raft с выборами лидера, репликацией лога, коммитом по большинству,
 клиентский API хэш-таблицы/блокировок и Raft-level REST API над сырым логом; Java 21 / Spring Boot 3.3.5.
 
-Все проверки в этом разделе — Maven-тесты: `mvn test` — **87/87, BUILD SUCCESS** (19 классов).
-Тесты не запускают реальные JVM, `.cmd`-скрипты, JAR и не слушают фиксированные порты.
+Все проверки в этом разделе — Maven-тесты: `mvn test` — **89/89, BUILD SUCCESS** (23 класса).
+Тесты не запускают `.cmd`-скрипты и JAR; один smoke-тест поднимает три Spring Boot-контекста
+в том же JVM на случайных портах (большие значения по реальному HTTP), остальные работают в памяти.
 
 ## Как запускать
 
@@ -21,13 +22,15 @@ Maven в PATH отсутствует; на этой машине использ�
 
 ## Как устроены тесты
 
-- JUnit 5; только один тест (`MyRaftApplicationTests`) поднимает полный Spring-контекст,
-  остальные — обычные unit/integration-тесты в памяти.
+- JUnit 5; `MyRaftApplicationTests` поднимает полный Spring-контекст, `LargeValueSmokeTest` —
+  три контекста с файловым хранилищем и реальным HTTP на динамических портах, остальные —
+  unit/integration-тесты в памяти.
 - Контроллеры проверяются через `MockMvcBuilders.standaloneSetup(...)` — без HTTP-сервера и портов.
 - Сеть Raft заменяется подклассом `RaftRpcClient`, который вызывает `RaftRpcService` нужного узла
   напрямую; таймер выборов — ручной (`ElectionTimer` с «выстрелом» из теста). Это убирает
   ожидание реальных election/heartbeat-таймаутов из тестов.
-- Клиентский forward проверяется с Mockito-заглушкой в `ClientApiTest`; сам
+- Клиентский API проверяется standalone MockMvc-тестами (`ClientApi*Test`) с Mockito-заглушкой forwarder-а и
+  внедряемым в `ClientApiService` `Clock` (детерминированные TTL и смена лидера); сам
   `LeaderRequestForwarder` — через `MockRestServiceServer` (URL, hops-заголовок, pass-through ответа).
 - Хранилище по умолчанию — `InMemoryRaftStorage`; один и тот же экземпляр передаётся новому
   `RaftState` при имитации перезапуска узла. Файловое хранилище проверяется отдельно с `@TempDir`.
@@ -38,10 +41,14 @@ Maven в PATH отсутствует; на этой машине использ�
 | Класс | Тестов | Что проверяет |
 |---|---:|---|
 | `MyRaftApplicationTests` | 1 | загрузка Spring-контекста приложения |
-| `api.StatusResponseJsonTest` | 1 | JSON `GET /status`, свойство `isLeader` |
+| `api.dto.StatusResponseJsonTest` | 1 | JSON `GET /status`, свойство `isLeader` |
 | `api.RawRaftLogApiTest` | 8 | `POST /raft/log` с сырым payload → `{index, term, result}`: непрозрачный результат KV (`previousValue`/`value`), JSON `null`, `503` с `leaderId` с фолловера и `leaderId=null` без лидера, `400` на неизвестный `type`/`NOOP`, `504` apply-timeout с догоном после рестарта; `GET /raft/log` с `payload` без NoOp после смены лидера/рестарта; round-trip JSON-типов |
-| `api.ClientApiTest` | 11 | клиентские `/query`, `/cas`, `/lock`, `/release`, `/log`: запись с `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, отсутствующий ключ `404 {"error":"not_found"}`, `/log` отдаёт применённые пользовательские PUT в порядке лога без NoOp/координат; CAS (`ok/not_found/compare_failed`, `null`-семантика, `422`); lock/release lease-семантика (`lease_held`, `lease_changed`, `owner_retired`); FastAPI `422`, `307` redirect на лидера (без forward), `503 leader_unknown`, `503 apply_timeout`, ожидание readiness follower-а при чтении |
+| `api.ClientApiKvTest` | 7 | клиентские `/query`/`/log`: запись `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, absent-key `404 {"error":"not_found"}`, `/log` только PUT в порядке apply без NoOp/координат; FastAPI-валидация `422`; `307` redirect на лидера (без forward); `503 leader_unknown`; `503 apply_timeout` и отсутствие unapplied entry в `/log` |
+| `api.ClientApiReadinessTest` | 2 | readiness-gate follower-а для `GET /query` и `GET /log`: `503 leader_unknown` до догонки до `leaderCommit`, успешный ответ после репликации/догонки |
+| `api.ClientApiCasTest` | 1 | `POST /cas`: `ok/not_found/mismatch`, `null`-семантика, проверка отсутствующих/лишних полей (`422`) |
+| `api.ClientApiLockTest` | 2 | `POST /lock`/`/release`: `lease_held/lease_changed/owner_retired`, renew/release; failover-сценарий со смешанными TTL (часть lock’ов истекла до смены лидера, часть активна) — корректная семантика на новом лидере и сохранность KV |
 | `api.forwarding.LeaderRequestForwarderTest` | 4 | пересылка на вычисленный URL лидера, заголовок `X-Raft-Forward-Hops`, неизменённый статус/тело ответа лидера и ошибка при неизвестном лидере (механизм сохранён) |
+| `api.LargeValueSmokeTest` | 1 | три реальных Spring Boot-узла с `FileRaftStorage` по HTTP: три записи по 2 MiB (`200 {"leader_log_index":...}` без `entry_lost`/`apply_timeout`) и чтение точного значения со всех узлов |
 | `raft.RaftElectionTest` | 3 | начальное состояние FOLLOWER, персистентность term/vote, восстановление состояния из storage |
 | `raft.RaftNodeElectionTest` | 1 | одиночный узел становится лидером без пиров |
 | `raft.RaftStateAtomicityTest` | 4 | монотонность `updateTermAndVote`, выборы и self-vote, запись лога вместе с term/vote, ровно один голос в терме при конкуренции |
@@ -57,9 +64,9 @@ Maven в PATH отсутствует; на этой машине использ�
 | `raft.storage.FileRaftStorageTest` | 5 | запись/чтение файла, перезапись, лог вместе с term/vote, fail-fast на отсутствии/старом/неизвестном `formatVersion` |
 | `raft.storage.FileRaftStorageRestartTest` | 1 | рестарт: term/vote/лог и `formatVersion=2` восстанавливаются, `commitIndex`/`lastApplied`/роль/`leaderId` сбрасываются |
 
-Итого 87 тестов в 19 классах. Отказоустойчивость и REST API покрываются тестами
-`RaftReplicationTest`, `FileRaftStorageRestartTest`, `RawRaftLogApiTest`, `ClientApiTest`
-и `LeaderRequestForwarderTest`.
+Итого 89 тестов в 23 классах. Отказоустойчивость и REST API покрываются тестами
+`RaftReplicationTest`, `FileRaftStorageRestartTest`, `RawRaftLogApiTest`, `ClientApi*Test`,
+`LargeValueSmokeTest` и `LeaderRequestForwarderTest`.
 
 ## Что не покрывается Maven-тестами
 
@@ -77,22 +84,23 @@ Maven в PATH отсутствует; на этой машине использ�
 
 ### Самодостаточные сценарии (`manual-*.cmd`)
 
-Сами поднимают/останавливают нужные узлы на тестовых портах `18080-18082` (in-memory режим) и завершаются кодом 0/1.
-Если узлы не стартуют, сценарий не ждёт полного таймаута лидера, а сообщает об ошибке. Лог запуска `start-node.cmd` для каждого узла пишется в `%TEMP%\myraft-tests\start-node-N.out.log` / `start-node-N.err.log` (проверьте их и наличие `target\my-raft*.jar`).
+Сами поднимают/останавливают нужные узлы на тестовых портах от `18080` (по умолчанию; 5-узловой сценарий занимает 5 портов, `manual-file-storage` использует файловый режим, остальные — in-memory) и завершаются кодом 0/1.
+Если узлы не стартуют, сценарий не ждёт полного таймаута лидера, а сообщает об ошибке. Лог запуска `start-node.cmd` для каждого узла пишется в `%TEMP%\myraft-tests\start-node-N.out.log` / `start-node-N.err.log` (в части сценариев — `start-node-N-<BasePort>.out.log` / `.err.log`); проверьте их и наличие `target\my-raft*.jar`.
 
 | Скрипт | Что проверяет | Ожидаемый результат |
 |---|---|---|
-| `scripts/tests/manual-lock-query-cas.cmd` (`.ps1`) | Кластер 2 из 3 узлов: запись строкового и объектного ключей (`PUT`/`GET`), `LOCK` и повторный `LOCK` тем же владельцем, `PUT`+неуспешный/успешный `CAS` при удерживаемом lock, конфликтующий `LOCK` другим владельцем, `RELEASE` чужим/своим владельцем, повторный `RELEASE` после освобождения, `PUT`+`CAS` после unlock (в т.ч. CAS по объектному значению), финальные `GET`. | KV (`/query`,`/cas`) независим от lease-namespace; renew тем же owner даёт `200`; чужой lock — `412 lease_held`; CAS mismatch — `412 compare_failed`; неверный release — `412 lease_changed`/`owner_retired`; после unlock операции проходят, финальные значения корректны. |
+| `scripts/tests/manual-lock-query-cas.cmd` (`.ps1`) | Кластер 2 из 3 узлов: запись строкового и объектного ключей (`PUT`/`GET`), `LOCK` и повторный `LOCK` тем же владельцем, `PUT`+неуспешный/успешный `CAS` при удерживаемом lock, конфликтующий `LOCK` другим владельцем, `RELEASE` чужим/своим владельцем, повторный `RELEASE` после освобождения, `PUT`+`CAS` после unlock (в т.ч. CAS по объектному значению), финальные `GET`. | KV (`/query`,`/cas`) независим от lease-namespace; renew тем же owner даёт `200`; чужой lock — `412 lease_held`; CAS mismatch — `412 mismatch`; неверный release — `412 lease_changed`/`owner_retired`; после unlock операции проходят, финальные значения корректны. |
 | `scripts/tests/manual-lock-ttl.cmd` (`.ps1`) | Кластер 2 из 3 узлов, короткий TTL: захват `LOCK(ttl=2)`, отказ другому владельцу до истечения, renew владельцем, ожидание истечения, попытка `RELEASE`/renew истёкшим токеном, захват новым владельцем, попытка release старым владельцем, release новым владельцем. | До истечения TTL действует `lease_held`; после истечения старый owner получает `owner_retired` на release/renew; новый owner может захватить lock; старый owner после захвата другим получает `lease_changed`; новый owner освобождает успешно. |
+| `scripts/tests/manual-lock-leader-failover.cmd` (`.ps1`) | Кластер из 3 узлов: на лидере создаются KV-ключ и lock’и со смешанными TTL (истёкшие до failover, активные, продлеваемые, освобождённые до failover, перехватываемые после); после истечения коротких TTL лидер останавливается, на новом лидере проверяется семантика всех комбинаций и сохранность KV. | Истёкшие/освобождённые токены дают `412 owner_retired` и ключ доступен новому owner; активная аренда даёт `412 lease_held` для чужого owner, продлевается и освобождается своим; чужой release — `412 lease_changed`; перехваченный после failover lock можно продлить; KV и запись на новом лидере работают. |
 | `scripts/tests/manual-leader-write-follower-catchup.cmd` (`.ps1`) | Две фазы на кластере из 3 узлов (`replication-batch-size=1`, увеличенные election/heartbeat). Фаза A: остановить обоих follower’ов (нет кворума) и сделать `POST /query` на лидера. Фаза B: записать значения, остановить follower, записать ещё значения (кворум есть), перезапустить follower (пустое in-memory состояние) и читать с него до догонки. | Фаза A: `POST` без кворума возвращает `503 {"error":"apply_timeout"}` (исход неизвестен, запись может быть в логе лидера, но не подтверждена/не применена); незакоммиченное значение не видно в `GET /log`. Фаза B: сразу после рестарта follower может быть не готов отдавать чтение (`503`/ожидание readiness), после догонки `GET /query` и `GET /log` возвращают последние закоммиченные значения (`v4`), без stale-ответа. |
 | `scripts/tests/manual-load-follower-catchup.cmd` (`.ps1`) | Кластер из 3 узлов: follower останавливается, на лидера пишется пакет значений (`k1..kN`, по умолчанию 40) при живом кворуме, follower перезапускается с пустым состоянием; скрипт опрашивает его `/status` и `/log` и ждёт догон. | Все записи лидера подтверждены (`200`); перезапущенный follower сначала может быть не готов/догонять, затем его `/log` и `GET /query` содержат весь пакет (`k1..kN`), включая последний ключ. |
 | `scripts/tests/manual-five-node-quorum.cmd` (`.ps1`) | Кластер из 5 узлов: проверка состава (1 leader + 4 follower), запись 20 ключей и догонка всех фолловеров; затем останавливаются 2 фолловера (остаётся кворум 3 из 5) и ещё один (нет кворума). | Один leader и N-1 follower; все фолловеры догоняют (`logCount=20`, последний `k20`); запись при кворуме `200`, без кворума `503 {"error":"apply_timeout"}` и значение не появляется в `GET /log`. |
 | `scripts/tests/manual-leader-failover.cmd` (`.ps1`) | Остановка лидера, ожидание нового лидера, запись/чтение после фейловера; затем рестарт старого лидера с пустым in-memory состоянием. | Новый лидер отличен от старого, значения читаются; старый лидер возвращается как follower, его `POST /query` даёт `307` с `Location` на нового лидера, после догонки он отдаёт закоммиченное значение. |
 | `scripts/tests/manual-follower-redirect.cmd` (`.ps1`) | `POST` на фолловере в `/query`, `/cas`, `/lock`, `/release` с отключённым следованием редиректам; затем проверка локального `/log` фолловера. | Все четыре вызова дают `307 Temporary Redirect` с `Location` на лидера (соответствующий путь); ключ не попадает в локальный `/log` фолловера. |
-| `scripts/tests/manual-cas-mismatch.cmd` (`.ps1`) | Один узел: записать `x=1`, выполнить CAS с неверным `expected`, затем с верным. | Неверный `expected` → `412 {"error":"compare_failed"}` и значение остаётся `1`; верный `expected` → `200`, значение становится `3`. |
+| `scripts/tests/manual-cas-mismatch.cmd` (`.ps1`) | Один узел: записать `x=1`, выполнить CAS с неверным `expected`, затем с верным. | Неверный `expected` → `412 {"error":"mismatch"}` и значение остаётся `1`; верный `expected` → `200`, значение становится `3`. |
 | `scripts/tests/manual-file-storage.cmd` (`.ps1`) | Один узел с `-Draft.storage.type=file`: записать `x=1`, `x=2`, остановить узел, убедиться в наличии файла состояния (по умолчанию `data\node-1-file-storage-<port>.json`), перезапустить с тем же файлом. | Файл состояния создаётся; после рестарта `term` не откатывается, значение `x=2` и запись в `/log` восстанавливаются из лога. Файл удаляется до и после теста. |
 
-Все самодостаточные сценарии принимают `-BasePort` и проверены на `19080` (включая 5-узловый): захардкоженных тестовых портов в них нет.
+Все самодостаточные сценарии принимают `-BasePort`; прогоны выполнялись на `18280`, `19080` и `28000` (включая 5-узловый): захардкоженных тестовых портов в них нет.
 
 ### Запуск всех manual-тестов
 

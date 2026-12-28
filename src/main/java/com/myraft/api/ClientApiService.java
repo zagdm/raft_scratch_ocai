@@ -48,7 +48,7 @@ import java.util.Map;
  * Клиентский API хэш-таблицы поверх replicated log.
  * <p>
  * Запись на лидере идёт через обычный Raft append + ожидание apply; не-лидер
- * пересылает запрос лидеру. Чтение и список лога обслуживаются локально.
+ * отвечает {@code 307 Temporary Redirect} на лидера. Чтение и список лога обслуживаются локально.
  */
 @Service
 public class ClientApiService {
@@ -69,8 +69,8 @@ public class ClientApiService {
                             KvStateMachine kvStateMachine,
                             LeaderRequestForwarder forwarder,
                             RaftProperties raftProperties,
-                            @Value("${raft.client.apply-timeout-ms:5000}") long applyTimeoutMs,
-                            @Value("${raft.client.read-timeout-ms:5000}") long readTimeoutMs) {
+                            @Value("${raft.client.apply-timeout-ms:15000}") long applyTimeoutMs,
+                            @Value("${raft.client.read-timeout-ms:10000}") long readTimeoutMs) {
         this(raftNode, raftState, kvStateMachine, forwarder, raftProperties, applyTimeoutMs, readTimeoutMs, Clock.systemUTC());
     }
 
@@ -159,7 +159,7 @@ public class ClientApiService {
                 throw new KeyNotFoundException(validated.key());
             }
             if (casResult.status() == CasResult.Status.MISMATCH) {
-                throw new PreconditionFailedException("compare_failed");
+                throw new PreconditionFailedException("mismatch");
             }
             log.info("client cas applied index={} term={} key={}", index, term, validated.key());
             return ResponseEntity.ok(new HashtableWriteOutput(index));

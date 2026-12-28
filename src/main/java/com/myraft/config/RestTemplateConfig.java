@@ -15,10 +15,13 @@ public class RestTemplateConfig {
 
     @Bean
     @Primary
-    public RestTemplate restTemplate(ObjectMapper objectMapper) {
+    public RestTemplate restTemplate(
+            ObjectMapper objectMapper,
+            @Value("${raft.rpc.connect-timeout-ms:1000}") int rpcConnectTimeoutMs,
+            @Value("${raft.rpc.read-timeout-ms:10000}") int rpcReadTimeoutMs) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(200);
-        factory.setReadTimeout(200);
+        factory.setConnectTimeout(rpcConnectTimeoutMs);
+        factory.setReadTimeout(rpcReadTimeoutMs);
         RestTemplate restTemplate = new RestTemplate(factory);
         // DTO репликации содержат полиморфные команды: конвертер должен использовать
         // тот же ObjectMapper, в котором зарегистрированы subtype-модули приложения.
@@ -32,15 +35,16 @@ public class RestTemplateConfig {
 
     /**
      * Отдельный клиент для forward-а: запрос лидера может ждать apply дольше,
-     * чем heartbeat/RPC-таймаут основного {@link #restTemplate(ObjectMapper)}.
+     * чем heartbeat/RPC-таймаут основного {@link #restTemplate(ObjectMapper, int, int)}.
      */
     @Bean
     public RestTemplate clientForwardingRestTemplate(
             ObjectMapper objectMapper,
-            @Value("${raft.client.apply-timeout-ms:5000}") long applyTimeoutMs) {
+            @Value("${raft.client.apply-timeout-ms:15000}") long applyTimeoutMs,
+            @Value("${raft.rpc.connect-timeout-ms:1000}") int rpcConnectTimeoutMs) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(200);
-        factory.setReadTimeout((int) Math.min(Integer.MAX_VALUE, applyTimeoutMs + 1000));
+        factory.setConnectTimeout(rpcConnectTimeoutMs);
+        factory.setReadTimeout((int) Math.min(Integer.MAX_VALUE, applyTimeoutMs + 5000));
         RestTemplate restTemplate = new RestTemplate(factory);
         for (HttpMessageConverter<?> converter : restTemplate.getMessageConverters()) {
             if (converter instanceof MappingJackson2HttpMessageConverter jackson) {

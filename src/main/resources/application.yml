@@ -3,6 +3,9 @@ server:
   # Bind-адрес (на каком интерфейсе слушать). Для доступа с других устройств оставляй 0.0.0.0.
   # НЕ ставь сюда "публичный" адрес для redirect: redirect берётся из cluster.node-urls.
   address: 0.0.0.0
+  tomcat:
+    # Не рвать соединение при отбрасывании больших тел запроса (например, при 409/503).
+    max-swallow-size: -1
 
 spring:
   main:
@@ -12,15 +15,19 @@ spring:
 
 raft:
   node-id: node-1
-  election-timeout-min-ms: 500
-  election-timeout-max-ms: 700
+  election-timeout-min-ms: 750
+  election-timeout-max-ms: 1050
   heartbeat-interval-ms: 200
   # Максимум записей лога в одном AppendEntries/heartbeat.
-  replication-batch-size: 100
+  replication-batch-size: 500
   storage-path: data/raft-state.json
+  # Таймауты межузловых HTTP RPC: большие значения и fsync лога могут занимать секунды.
+  rpc:
+    connect-timeout-ms: 1000
+    read-timeout-ms: 10000
   client:
-    apply-timeout-ms: 5000
-    read-timeout-ms: 5000
+    apply-timeout-ms: 15000
+    read-timeout-ms: 10000
 
 cluster:
   peers: []

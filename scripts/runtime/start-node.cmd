@@ -6,7 +6,6 @@ rem This is the single primitive: start-cluster.cmd just calls it in a loop.
 
 set "SCRIPT_DIR=%~dp0"
 set "PROJECT_ROOT=%SCRIPT_DIR%..\\.."
-for %%i in ("%PROJECT_ROOT%") do set "PROJECT_ROOT=%%~fi"
 pushd "%PROJECT_ROOT%" >nul
 
 rem ---- arguments ----

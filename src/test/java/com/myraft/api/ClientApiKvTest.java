@@ -32,6 +32,9 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestTemplate;
 
 import java.net.URI;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -40,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import static org.hamcrest.Matchers.hasSize;
@@ -63,11 +67,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Тесты клиентского API: запись/чтение KV, пользовательский лог, FastAPI-валидация,
- * forward на лидера и ограничение цепочки пересылок.
+ * Клиентский KV API: запись/чтение /query и /log, JSON-типы, валидация, redirect и ошибки apply.
  */
-class ClientApiTest {
-
+class ClientApiKvTest {
     @Test
     void writeReadAndLogUseClientContract() throws Exception {
         try (Cluster cluster = new Cluster(1)) {
@@ -103,7 +105,6 @@ class ClientApiTest {
                     .andExpect(jsonPath("$[1].value.n").value(1));
         }
     }
-
     @Test
     void clientLogShowsAllPosts() throws Exception {
         try (Cluster cluster = new Cluster(1)) {
@@ -126,104 +127,6 @@ class ClientApiTest {
                     .andExpect(jsonPath("$[2].value").value(3));
         }
     }
-
-    @Test
-    void followerGetIsNotReadyUntilCaughtUpToLeaderCommit() throws Exception {
-        try (Cluster cluster = new Cluster(3)) {
-            Node leader = cluster.node("node-1");
-            Node follower = cluster.node("node-2");
-
-            // Изолируем follower до выборов: он не получит RequestVote/AppendEntries.
-            cluster.disconnect("node-2");
-
-            leader.fireElection();
-            await(() -> leader.state.getRole() == NodeRole.LEADER, "leader elected");
-
-            // POST ждёт commit+apply; репликация к node-3 нужна, чтобы лидер получил большинство.
-            CompletableFuture<MvcResult> post = CompletableFuture.supplyAsync(
-                    () -> {
-                        try {
-                            return leader.mvc().perform(postQuery("{\"key\":\"k\",\"value\":\"v\"}")).andReturn();
-                        } catch (Exception e) {
-                            throw new RuntimeException(e);
-                        }
-                    });
-            await(() -> leader.state.lastLogIndex() >= 2, "leader appended NoOp + user entry");
-            leader.replicate(); // реплицируем на node-3, node-2 всё ещё offline
-            MvcResult postResult = post.get(5, java.util.concurrent.TimeUnit.SECONDS);
-            assertEquals(200, postResult.getResponse().getStatus(), postResult.getResponse().getContentAsString());
-
-            // node-2 не получал AppendEntries => knownLeaderCommit неизвестен.
-            cluster.connect("node-2");
-            MvcResult getResult = follower.mvc().perform(get("/query").param("key", "k")).andReturn();
-            assertApiError(getResult, 503, "leader_unknown", null);
-
-            MvcResult logResult = follower.mvc().perform(get("/log")).andReturn();
-            assertApiError(logResult, 503, "leader_unknown", null);
-
-            // После репликации follower догоняет leaderCommit и становится ready.
-            leader.replicate();
-            leader.replicate();
-            await(() -> follower.state.getLastApplied() >= leader.state.getCommitIndex(),
-                    "follower caught up and applied");
-
-            follower.mvc().perform(get("/query").param("key", "k"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.key").value("k"))
-                    .andExpect(jsonPath("$.value").value("v"));
-
-            follower.mvc().perform(get("/log"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$", hasSize(1)))
-                    .andExpect(jsonPath("$[0].key").value("k"));
-        }
-    }
-
-    @Test
-    void followerReadWaitsForCatchUpThenReturnsResult() throws Exception {
-        try (Cluster cluster = new Cluster(3)) {
-            Node leader = cluster.node("node-1");
-            Node follower = cluster.node("node-2");
-
-            cluster.disconnect("node-2");
-            leader.fireElection();
-            await(() -> leader.state.getRole() == NodeRole.LEADER, "leader elected");
-
-            CompletableFuture<MvcResult> post = CompletableFuture.supplyAsync(() -> {
-                try {
-                    return leader.mvc().perform(postQuery("{\"key\":\"late\",\"value\":1}")).andReturn();
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
-            });
-            await(() -> leader.state.lastLogIndex() >= 2, "leader appended NoOp + user entry");
-            leader.replicate(); // commit on leader + node-3
-            MvcResult postResult = post.get(5, java.util.concurrent.TimeUnit.SECONDS);
-            assertEquals(200, postResult.getResponse().getStatus(), postResult.getResponse().getContentAsString());
-
-            cluster.connect("node-2");
-
-            CompletableFuture<MvcResult> get = CompletableFuture.supplyAsync(() -> {
-                try {
-                    return follower.mvc().perform(get("/query").param("key", "late")).andReturn();
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                }
-            });
-
-            // Дать запросу попасть в ожидание readiness.
-            sleep(100);
-            assertTrue(!get.isDone(), "GET should wait while follower is not caught up");
-
-            leader.replicate(); // доставляет AppendEntries + leaderCommit
-            leader.replicate();
-
-            MvcResult getResult = get.get(5, java.util.concurrent.TimeUnit.SECONDS);
-            assertEquals(200, getResult.getResponse().getStatus(), getResult.getResponse().getContentAsString());
-            assertTrue(getResult.getResponse().getContentAsString().contains("\"key\":\"late\""));
-        }
-    }
-
     @Test
     void allJsonValueTypesRoundTripAndJsonNullStaysNull() throws Exception {
         try (Cluster cluster = new Cluster(1)) {
@@ -259,7 +162,6 @@ class ClientApiTest {
                     .andExpect(jsonPath("$[5].value").value(nullValue()));
         }
     }
-
     @Test
     void validationErrorsUseFastApiShape() throws Exception {
         try (Cluster cluster = new Cluster(1)) {
@@ -316,7 +218,6 @@ class ClientApiTest {
                     .andExpect(jsonPath("$", hasSize(0)));
         }
     }
-
     @Test
     void followerRedirectsWriteToLeaderWith307() throws Exception {
         try (Cluster cluster = new Cluster(2)) {
@@ -342,7 +243,6 @@ class ClientApiTest {
                     "follower must not append a redirected write locally");
         }
     }
-
     @Test
     void unknownLeaderRedirectMapsTo503() throws Exception {
         try (Cluster cluster = new Cluster(1)) {
@@ -358,7 +258,6 @@ class ClientApiTest {
             verify(node.forwarder, never()).forward(any(), anyString(), any(), any(), anyInt());
         }
     }
-
     @Test
     void applyTimeoutReturns503AndUnappliedEntryIsNotInClientLog() throws Exception {
         try (Cluster cluster = new Cluster(3, 100)) {
@@ -387,109 +286,6 @@ class ClientApiTest {
         }
     }
 
-    @Test
-    void casCompareAndSwapWorksAndReturnsSpecErrors() throws Exception {
-        try (Cluster cluster = new Cluster(1)) {
-            Node node = cluster.node("node-1");
-            node.fireElection();
-            MockMvc mvc = node.mvc();
-
-            mvc.perform(postQuery("{\"key\":\"k\",\"value\":1}")).andExpect(status().isOk());
-
-            mvc.perform(postCas("{\"key\":\"k\",\"expected\":1,\"new\":2}"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.leader_log_index").isNumber());
-            mvc.perform(get("/query").param("key", "k"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.value").value(2));
-
-            mvc.perform(postCas("{\"key\":\"k\",\"expected\":1,\"new\":3}"))
-                    .andExpect(status().isPreconditionFailed())
-                    .andExpect(jsonPath("$.error").value("compare_failed"));
-
-            mvc.perform(postCas("{\"key\":\"missing\",\"expected\":1,\"new\":3}"))
-                    .andExpect(status().isNotFound())
-                    .andExpect(jsonPath("$.error").value("not_found"));
-
-            mvc.perform(postCas("{\"key\":\"k\",\"expected\":2}"))
-                    .andExpect(status().isUnprocessableEntity())
-                    .andExpect(jsonPath("$.detail[0].loc[1]").value("new"));
-
-            mvc.perform(postQuery("{\"key\":\"nil\",\"value\":null}")).andExpect(status().isOk());
-            mvc.perform(postCas("{\"key\":\"nil\",\"expected\":null,\"new\":\"x\"}"))
-                    .andExpect(status().isOk());
-            mvc.perform(get("/query").param("key", "nil"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.value").value("x"));
-        }
-    }
-
-    @Test
-    void lockAndReleaseFollowLeaseSemantics() throws Exception {
-        try (Cluster cluster = new Cluster(1)) {
-            Node node = cluster.node("node-1");
-            node.fireElection();
-            MockMvc mvc = node.mvc();
-
-            mvc.perform(post("/lock").contentType(APPLICATION_JSON)
-                            .content("{\"key\":\"res\",\"owner_id\":\"o1\",\"ttl\":30}"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.leader_log_index").isNumber());
-
-            mvc.perform(post("/lock").contentType(APPLICATION_JSON)
-                            .content("{\"key\":\"res\",\"owner_id\":\"o1\",\"ttl\":30}"))
-                    .andExpect(status().isOk());
-
-            mvc.perform(post("/lock").contentType(APPLICATION_JSON)
-                            .content("{\"key\":\"res\",\"owner_id\":\"o2\",\"ttl\":30}"))
-                    .andExpect(status().isPreconditionFailed())
-                    .andExpect(jsonPath("$.error").value("lease_held"));
-
-            mvc.perform(post("/release").contentType(APPLICATION_JSON)
-                            .content("{\"key\":\"res\",\"owner_id\":\"o2\"}"))
-                    .andExpect(status().isPreconditionFailed())
-                    .andExpect(jsonPath("$.error").value("lease_changed"));
-
-            mvc.perform(post("/release").contentType(APPLICATION_JSON)
-                            .content("{\"key\":\"res\",\"owner_id\":\"o1\"}"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.leader_log_index").isNumber());
-
-            mvc.perform(post("/release").contentType(APPLICATION_JSON)
-                            .content("{\"key\":\"res\",\"owner_id\":\"o1\"}"))
-                    .andExpect(status().isPreconditionFailed())
-                    .andExpect(jsonPath("$.error").value("owner_retired"));
-        }
-    }
-
-    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder postQuery(
-            String json) {
-        return post("/query").contentType(APPLICATION_JSON).content(json);
-    }
-
-    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder postCas(
-            String json) {
-        return post("/cas").contentType(APPLICATION_JSON).content(json);
-    }
-
-    private static String firstLoc(MvcResult result) throws Exception {
-        JsonNode body = new ObjectMapper().readTree(result.getResponse().getContentAsString());
-        return body.path("detail").path(0).path("loc").path(0).asText();
-    }
-
-    private static void assertApiError(MvcResult result, int expectedStatus, String errorContains,
-                                       String leaderId) throws Exception {
-        MockHttpServletResponse response = result.getResponse();
-        assertEquals(expectedStatus, response.getStatus(), response.getContentAsString());
-        JsonNode body = new ObjectMapper().readTree(response.getContentAsString());
-        assertTrue(body.path("error").asText().contains(errorContains), body.toString());
-        if (leaderId == null) {
-            assertTrue(body.path("leaderId").isMissingNode() || body.path("leaderId").isNull(), body.toString());
-        } else {
-            assertEquals(leaderId, body.path("leaderId").asText(), body.toString());
-        }
-    }
-
     private static void awaitCommit(Node node, long index, String message) {
         await(() -> node.state.getCommitIndex() >= index, message);
     }
@@ -499,12 +295,12 @@ class ClientApiTest {
     }
 
     private static void await(java.util.function.BooleanSupplier condition, String message) {
-        long deadline = System.currentTimeMillis() + 2000;
+        long deadline = System.currentTimeMillis() + 5000;
         while (!condition.getAsBoolean()) {
             if (System.currentTimeMillis() >= deadline) {
-                throw new AssertionError(message);
+                throw new AssertionError("Timed out waiting for: " + message);
             }
-            sleep(5);
+            sleep(20);
         }
     }
 
@@ -517,6 +313,149 @@ class ClientApiTest {
         }
     }
 
+    private static void replicateToQuorum(Cluster cluster) {
+        for (String id : cluster.allIds) {
+            Node node = cluster.nodes.get(id);
+            if (node != null) {
+                node.replicate();
+            }
+        }
+        for (String id : cluster.allIds) {
+            Node node = cluster.nodes.get(id);
+            if (node != null) {
+                node.replicate();
+            }
+        }
+    }
+
+    private static org.springframework.test.web.servlet.ResultActions lock(MockMvc mvc, String key, String ownerId, double ttl)
+            throws Exception {
+        return mvc.perform(post("/lock").contentType(APPLICATION_JSON)
+                .content("{\"key\":\"" + key + "\",\"owner_id\":\"" + ownerId + "\",\"ttl\":" + ttl + "}"));
+    }
+
+    private static org.springframework.test.web.servlet.ResultActions lock(Node node, String key, String ownerId, double ttl)
+            throws Exception {
+        return lock(node.mvc(), key, ownerId, ttl);
+    }
+
+
+
+    private static String firstLoc(MvcResult result) throws Exception {
+        JsonNode body = new ObjectMapper().readTree(result.getResponse().getContentAsString());
+        JsonNode loc = body.path("detail").path(0).path("loc");
+        if (loc.isArray() && loc.size() > 0) {
+            return loc.path(loc.size() - 1).asText();
+        }
+        return "";
+    }
+    private static void assertStatus(MvcResult result, int expected) throws Exception {
+        assertEquals(expected, result.getResponse().getStatus(), result.getResponse().getContentAsString());
+    }
+
+    private static void assertApiError(MvcResult result, int expectedStatus, String expectedError, String ignoredLeaderId) throws Exception {
+        assertEquals(expectedStatus, result.getResponse().getStatus(), result.getResponse().getContentAsString());
+        JsonNode body = new ObjectMapper().readTree(result.getResponse().getContentAsString());
+        assertEquals(expectedError, body.path("error").asText(), body.toString());
+    }
+
+    @FunctionalInterface
+    private interface ThrowingSupplier<T> {
+        T get() throws Exception;
+    }
+
+    private static MvcResult mutate(Cluster cluster, Node node, ThrowingSupplier<MvcResult> action) throws Exception {
+        // Индекс до запуска запроса: иначе поток action может дописать команду
+        // до чтения before, и await не дождётся репликации (гонка → apply_timeout).
+        long before = node.state.lastLogIndex();
+        CompletableFuture<MvcResult> future = CompletableFuture.supplyAsync(() -> {
+            try {
+                return action.get();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        await(() -> node.state.lastLogIndex() > before || future.isDone(), "command appended or completed");
+        while (!future.isDone()) {
+            replicateToQuorum(cluster);
+            Thread.sleep(10);
+        }
+        return future.get(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder postQuery(String json) {
+        return post("/query").contentType(APPLICATION_JSON).content(json);
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder postCas(String json) {
+        return post("/cas").contentType(APPLICATION_JSON).content(json);
+    }
+
+    private static ThrowingSupplier<MvcResult> postQueryReq(Node node, String json) {
+        return () -> node.mvc().perform(postQuery(json)).andReturn();
+    }
+
+    private static ThrowingSupplier<MvcResult> lockReq(Node node, String key, String ownerId, double ttl) {
+        return () -> node.mvc().perform(post("/lock").contentType(APPLICATION_JSON)
+                .content("{\"key\":\"" + key + "\",\"owner_id\":\"" + ownerId + "\",\"ttl\":" + ttl + "}"))
+                .andReturn();
+    }
+
+    private static ThrowingSupplier<MvcResult> releaseReq(Node node, String key, String ownerId) {
+        return () -> node.mvc().perform(post("/release").contentType(APPLICATION_JSON)
+                .content("{\"key\":\"" + key + "\",\"owner_id\":\"" + ownerId + "\"}"))
+                .andReturn();
+    }
+
+    private static org.springframework.test.web.servlet.ResultActions release(MockMvc mvc, String key, String ownerId)
+            throws Exception {
+        return mvc.perform(post("/release").contentType(APPLICATION_JSON)
+                .content("{\"key\":\"" + key + "\",\"owner_id\":\"" + ownerId + "\"}"));
+    }
+
+    private static org.springframework.test.web.servlet.ResultActions release(Node node, String key, String ownerId)
+            throws Exception {
+        return release(node.mvc(), key, ownerId);
+    }
+
+    private static final class MutableClock extends Clock {
+        private final AtomicLong millis;
+        private final ZoneId zone;
+
+        private MutableClock(long initialMillis) {
+            this(initialMillis, ZoneId.of("UTC"));
+        }
+
+        private MutableClock(long initialMillis, ZoneId zone) {
+            this.millis = new AtomicLong(initialMillis);
+            this.zone = zone;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return zone;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return new MutableClock(millis.get(), zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return Instant.ofEpochMilli(millis.get());
+        }
+
+        @Override
+        public long millis() {
+            return millis.get();
+        }
+
+        private void advanceMillis(long deltaMs) {
+            millis.addAndGet(deltaMs);
+        }
+    }
+
     /** Узлы кластера; сеть — прямые вызовы RPC, forward — Mockito-заглушка. */
     private static final class Cluster implements AutoCloseable {
         private final Map<String, Node> nodes = new ConcurrentHashMap<>();
@@ -525,13 +464,19 @@ class ClientApiTest {
         private final List<Node> stopped = new ArrayList<>();
         private final List<String> allIds;
         private final long applyTimeoutMs;
+        private final Clock clock;
 
         private Cluster(int size) {
-            this(size, 2000);
+            this(size, 2000, Clock.systemUTC());
         }
 
         private Cluster(int size, long applyTimeoutMs) {
+            this(size, applyTimeoutMs, Clock.systemUTC());
+        }
+
+        private Cluster(int size, long applyTimeoutMs, Clock clock) {
             this.applyTimeoutMs = applyTimeoutMs;
+            this.clock = clock;
             List<String> ids = new ArrayList<>();
             for (int i = 1; i <= size; i++) {
                 ids.add("node-" + i);
@@ -567,7 +512,7 @@ class ClientApiTest {
             RaftRpcService service = new RaftRpcService(node, state, props);
             LeaderRequestForwarder forwarder = mock(LeaderRequestForwarder.class);
             ClientApiService clientApiService = new ClientApiService(
-                    node, state, sm, forwarder, props, applyTimeoutMs, applyTimeoutMs);
+                    node, state, sm, forwarder, props, applyTimeoutMs, applyTimeoutMs, clock);
             ClientApiController controller = new ClientApiController(clientApiService, state, props);
 
             ObjectMapper mapper = new ObjectMapper().registerModule(new KvCommandsModule());

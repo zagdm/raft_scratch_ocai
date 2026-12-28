@@ -13,13 +13,17 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 public class RaftRpcClient {
     private static final Logger log = LoggerFactory.getLogger(RaftRpcClient.class);
     private final RestTemplate restTemplate;
     private final ClusterProperties clusterProperties;
+    /** Не более одного непустого AppendEntries в полёте на пира; пустые heartbeats не ограничиваются. */
+    private final Set<String> appendEntriesInFlight = ConcurrentHashMap.newKeySet();
 
     public RaftRpcClient(RestTemplate restTemplate, ClusterProperties clusterProperties) {
         this.restTemplate = restTemplate;
@@ -52,25 +56,42 @@ public class RaftRpcClient {
     public CompletableFuture<AppendEntriesResponse> appendEntries(String peer, AppendEntriesRequest request) {
         String url = peer + "/raft/appendEntries";
         int entriesCount = request.getEntries() == null ? 0 : request.getEntries().size();
+        // Пустые heartbeats не блокируются: они нужны, чтобы сбросить election timer
+        // фолловеров, пока крупный батч ещё реплицируется/fsync-ится.
+        boolean trackInFlight = entriesCount > 0;
+        if (trackInFlight && !appendEntriesInFlight.add(peer)) {
+            // Предыдущий (возможно, крупный) батч ещё не вернулся: не копим дубликаты.
+            return CompletableFuture.completedFuture(null);
+        }
         Map<String, String> mdc = MDC.getCopyOfContextMap();
-        return CompletableFuture.supplyAsync(() -> {
-            if (mdc != null) {
-                MDC.setContextMap(mdc);
-            } else {
-                MDC.clear();
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                if (mdc != null) {
+                    MDC.setContextMap(mdc);
+                } else {
+                    MDC.clear();
+                }
+                try {
+                    log.debug("AppendEntries sent -> {} term={} entries={}", peer, request.getTerm(), entriesCount);
+                    AppendEntriesResponse response = restTemplate.postForObject(url, request, AppendEntriesResponse.class);
+                    log.debug("AppendEntries response from {} term={} success={}", peer, response == null ? -1 : response.getTerm(), response == null ? null : response.isSuccess());
+                    return response;
+                } catch (RestClientException e) {
+                    log.trace("heartbeat failed {}: {}", peer, e.getMessage());
+                    return null;
+                } finally {
+                    if (trackInFlight) {
+                        appendEntriesInFlight.remove(peer);
+                    }
+                    MDC.clear();
+                }
+            });
+        } catch (RuntimeException e) {
+            if (trackInFlight) {
+                appendEntriesInFlight.remove(peer);
             }
-            try {
-                log.debug("AppendEntries sent -> {} term={} entries={}", peer, request.getTerm(), entriesCount);
-                AppendEntriesResponse response = restTemplate.postForObject(url, request, AppendEntriesResponse.class);
-                log.debug("AppendEntries response from {} term={} success={}", peer, response == null ? -1 : response.getTerm(), response == null ? null : response.isSuccess());
-                return response;
-            } catch (RestClientException e) {
-                log.trace("heartbeat failed {}: {}", peer, e.getMessage());
-                return null;
-            } finally {
-                MDC.clear();
-            }
-        });
+            throw e;
+        }
     }
 
     public java.util.List<String> getPeers() {

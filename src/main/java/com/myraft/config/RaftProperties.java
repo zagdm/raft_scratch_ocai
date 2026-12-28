@@ -5,11 +5,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "raft")
 public class RaftProperties {
     private String nodeId = "node-1";
-    private int electionTimeoutMinMs = 150;
-    private int electionTimeoutMaxMs = 300;
+    private int electionTimeoutMinMs = 750;
+    private int electionTimeoutMaxMs = 1050;
     private int heartbeatIntervalMs = 50;
     /** Максимум записей лога в одном AppendEntries/heartbeat (>=1). */
-    private int replicationBatchSize = 100;
+    private int replicationBatchSize = 500;
     private String storagePath = "data/raft-state.json";
 
     public String getNodeId() {

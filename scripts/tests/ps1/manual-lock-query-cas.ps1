@@ -8,7 +8,7 @@ param(
 if ($Help) {
   Write-Host "manual-lock-query-cas.ps1 - self-contained live cluster test (starts/stops nodes)."
   Write-Host "Starts 2 of N nodes, then checks: PUT/GET for string+object, LOCK/renew, PUT+CAS while lock held, conflicting LOCK, wrong-owner release, RELEASE/retired release, PUT+CAS after unlock."
-  Write-Host "Shows KV (/query,/cas) independence from lease namespace and CAS/lock error cases (compare_failed, lease_held, lease_changed, owner_retired)."
+  Write-Host "Shows KV (/query,/cas) independence from lease namespace and CAS/lock error cases (mismatch, lease_held, lease_changed, owner_retired)."
   Write-Host ""
   Write-Host "Params:"
   Write-Host "  -BasePort <int>          Base HTTP port (default: 18080; uses BasePort, BasePort+1)"
@@ -161,7 +161,7 @@ $allOk = (Expect "status 412 lease_held" ($r.status -eq 412 -and $r.body.error -
 
 Write-Step "7. POST /cas while lock is held (independent) + mismatched CAS"
 $r = Invoke-Json 'POST' "$base/cas" '{"key":"res","expected":999,"new":-1}'
-$allOk = (Expect "CAS mismatch 412 compare_failed" ($r.status -eq 412 -and $r.body.error -eq 'compare_failed') ("status=$($r.status) body=$($r.text)")) -and $allOk
+$allOk = (Expect "CAS mismatch 412 mismatch" ($r.status -eq 412 -and $r.body.error -eq 'mismatch') ("status=$($r.status) body=$($r.text)")) -and $allOk
 $r = Invoke-Json 'POST' "$base/cas" '{"key":"res","expected":2,"new":3}'
 $allOk = (Expect "CAS success 200 (not blocked by lock)" ($r.status -eq 200) ("status=$($r.status) body=$($r.text)")) -and $allOk
 
