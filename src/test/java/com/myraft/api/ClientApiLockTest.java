@@ -94,7 +94,7 @@ class ClientApiLockTest {
             mvc.perform(post("/release").contentType(APPLICATION_JSON)
                             .content("{\"key\":\"res\",\"owner_id\":\"o2\"}"))
                     .andExpect(status().isPreconditionFailed())
-                    .andExpect(jsonPath("$.error").value("lease_changed"));
+                    .andExpect(jsonPath("$.error").value("owner_retired"));
 
             mvc.perform(post("/release").contentType(APPLICATION_JSON)
                             .content("{\"key\":\"res\",\"owner_id\":\"o1\"}"))
@@ -162,7 +162,7 @@ class ClientApiLockTest {
             // B. Активна после failover: чужой не берёт, owner может renew/release.
             assertApiError(mutate(cluster, newLeader, lockReq(newLeader, "k-alive", "o3", 30)), 412, "lease_held", null);
             assertStatus(mutate(cluster, newLeader, lockReq(newLeader, "k-alive", "o2", 60)), 200); // renew
-            assertApiError(mutate(cluster, newLeader, releaseReq(newLeader, "k-alive", "o3")), 412, "lease_changed", null);
+            assertApiError(mutate(cluster, newLeader, releaseReq(newLeader, "k-alive", "o3")), 412, "owner_retired", null);
             assertStatus(mutate(cluster, newLeader, releaseReq(newLeader, "k-alive", "o2")), 200);
             assertStatus(mutate(cluster, newLeader, lockReq(newLeader, "k-alive", "o3", 30)), 200); // после release свободен
 

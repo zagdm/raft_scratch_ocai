@@ -299,8 +299,8 @@ public class ClientApiService {
     }
 
     /**
-     * Follower отдаёт локальные чтения только после применения до известного leaderCommit.
-     * Если лидер неизвестен/лог не догнан, ждём (лидер может появиться); по таймауту — 503.
+     * Лидер готов всегда; follower и candidate отдают локальные чтения после применения до
+     * известного leaderCommit. Если лидер неизвестен/лог не догнан, ждём; по таймауту — 503.
      */
     private void requireReadReady(RaftStateSnapshot snapshot) {
         if (raftNode.awaitReadReady(readTimeoutMs)) {

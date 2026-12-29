@@ -129,6 +129,23 @@ class KvStateMachineTest {
         assertEquals(LeaseResult.Status.ACQUIRED, acquired2.status());
     }
 
+    @Test
+    void releaseDistinguishesForeignOwnerFromFormerOwner() {
+        KvStateMachine sm = new KvStateMachine();
+
+        sm.apply(1, new LockCommand("res", "o1", 10, 11_000));
+        // Посторонний владелец никогда не держал аренду -> owner_retired.
+        assertEquals(LeaseResult.Status.OWNER_RETIRED,
+                ((LeaseResult) sm.apply(2, new ReleaseCommand("res", "stranger", 11_500)).value()).status());
+
+        // Старый владелец после истечения и перехвата ключа другим -> lease_changed.
+        sm.apply(3, new LockCommand("res", "o2", 10, 21_000));
+        assertEquals(LeaseResult.Status.LEASE_CHANGED,
+                ((LeaseResult) sm.apply(4, new ReleaseCommand("res", "o1", 11_500)).value()).status());
+        assertEquals(LeaseResult.Status.RELEASED,
+                ((LeaseResult) sm.apply(5, new ReleaseCommand("res", "o2", 11_500)).value()).status());
+    }
+
     private static List<ApplyResult<Object>> applyAll(KvStateMachine sm, List<Command> commands) {
         List<ApplyResult<Object>> results = new ArrayList<>();
         for (int i = 0; i < commands.size(); i++) {

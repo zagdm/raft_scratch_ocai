@@ -426,9 +426,10 @@ public class RaftNode {
     /**
      * Readiness-gate для локальных клиентских чтений.
      * <p>
-     * Лидер всегда готов. Follower готов только после принятого AppendEntries от лидера,
-     * когда его {@code lastApplied} догнал известный {@code leaderCommit} (защита от stale
-     * чтений сразу после рестарта/догонки).
+     * Лидер всегда готов. Follower и candidate готовы после принятого AppendEntries от лидера,
+     * когда их {@code lastApplied} догнал известный {@code leaderCommit} (защита от stale
+     * чтений сразу после рестарта/догонки). Изоляция/выборы не должны скрывать уже применённый
+     * префикс лога.
      */
     public boolean canServeClientRead() {
         synchronized (nodeLock) {
@@ -460,7 +461,8 @@ public class RaftNode {
     /**
      * Ожидает readiness для локального чтения. Цель догонки фиксируется на момент запроса
      * (knownLeaderCommit в этот момент) и не растёт; для запросов до первого контакта с лидером
-     * цель фиксируется при первом принятом AppendEntries.
+     * цель фиксируется при первом принятом AppendEntries. Ожидание нужно только при
+     * {@code knownLeaderCommit < 0} или {@code lastApplied < targetCommit}, а не из-за роли CANDIDATE.
      */
     public boolean awaitReadReady(long timeoutMs) {
         if (timeoutMs < 1) {
@@ -505,9 +507,8 @@ public class RaftNode {
         if (raftState.getRole() == NodeRole.LEADER) {
             return true;
         }
-        if (raftState.getRole() != NodeRole.FOLLOWER) {
-            return false;
-        }
+        // FOLLOWER и CANDIDATE: готовы после применения до последнего известного
+        // leaderCommit; изоляция/выборы не должны обнулять уже применённый префикс.
         return targetCommit >= 0 && raftState.getLastApplied() >= targetCommit;
     }
 

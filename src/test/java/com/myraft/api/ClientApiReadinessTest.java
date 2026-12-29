@@ -67,7 +67,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Readiness-gate локальных чтений follower-а: GET /query и GET /log ждут догон до leaderCommit.
+ * Readiness-gate локальных чтений: лидер готов всегда, follower и candidate — после применения
+ * до известного leaderCommit. GET /query и GET /log возвращают 503 leader_unknown, пока
+ * leaderCommit неизвестен или лог не догнан.
  */
 class ClientApiReadinessTest {
     @Test
@@ -124,6 +126,81 @@ class ClientApiReadinessTest {
                     .andExpect(jsonPath("$[0].key").value("k"));
         }
     }
+    @Test
+    void candidateServesReadsAfterCatchingUpToKnownLeaderCommit() throws Exception {
+        try (Cluster cluster = new Cluster(3)) {
+            Node leader = cluster.node("node-1");
+            Node follower = cluster.node("node-2");
+
+            cluster.disconnect("node-2");
+            leader.fireElection();
+            await(() -> leader.state.getRole() == NodeRole.LEADER, "leader elected");
+            await(() -> leader.state.getCommitIndex() >= 1, "leader committed no-op");
+
+            assertStatus(mutate(cluster, leader, postQueryReq(leader, "{\"key\":\"k\",\"value\":\"v\"}")), 200);
+            leader.replicate();
+            await(() -> leader.state.getCommitIndex() > 1, "leader committed write");
+
+            cluster.connect("node-2");
+            leader.replicate();
+            leader.replicate();
+            await(() -> follower.state.getLastApplied() >= leader.state.getCommitIndex(), "follower caught up");
+
+            follower.mvc().perform(get("/query").param("key", "k"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.value").value("v"));
+            follower.mvc().perform(get("/log"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)));
+
+            // Полная изоляция: node-2 не должен получить кворум и стать лидером.
+            cluster.disconnect("node-1");
+            cluster.disconnect("node-2");
+            cluster.disconnect("node-3");
+            follower.fireElection();
+            await(() -> follower.state.getRole() == NodeRole.CANDIDATE, "isolated follower became candidate");
+
+            // Регрессия stage_3_post_log: изоляция/выборы не должны скрывать применённый префикс.
+            follower.mvc().perform(get("/log"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(1)))
+                    .andExpect(jsonPath("$[0].key").value("k"))
+                    .andExpect(jsonPath("$[0].value").value("v"));
+            follower.mvc().perform(get("/query").param("key", "k"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.value").value("v"));
+        }
+    }
+
+    @Test
+    void candidateIsNotReadyWithoutKnownLeaderCommit() throws Exception {
+        try (Cluster cluster = new Cluster(3, 100)) {
+            Node leader = cluster.node("node-1");
+            Node candidate = cluster.node("node-2");
+
+            cluster.disconnect("node-2");
+            leader.fireElection();
+            await(() -> leader.state.getRole() == NodeRole.LEADER, "leader elected");
+            await(() -> leader.state.getCommitIndex() >= 1, "leader committed no-op");
+            assertStatus(mutate(cluster, leader, postQueryReq(leader, "{\"key\":\"k\",\"value\":\"v\"}")), 200);
+            leader.replicate();
+            await(() -> leader.state.getCommitIndex() > 1, "leader committed write");
+
+            // Полная изоляция: candidate не должен собрать кворум.
+            cluster.disconnect("node-1");
+            cluster.disconnect("node-3");
+            candidate.fireElection();
+            await(() -> candidate.state.getRole() == NodeRole.CANDIDATE, "isolated node became candidate");
+
+            candidate.mvc().perform(get("/query").param("key", "k"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error").value("leader_unknown"));
+            candidate.mvc().perform(get("/log"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error").value("leader_unknown"));
+        }
+    }
+
     @Test
     void followerReadWaitsForCatchUpThenReturnsResult() throws Exception {
         try (Cluster cluster = new Cluster(3)) {
