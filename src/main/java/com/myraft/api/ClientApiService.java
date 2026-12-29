@@ -69,7 +69,7 @@ public class ClientApiService {
                             KvStateMachine kvStateMachine,
                             LeaderRequestForwarder forwarder,
                             RaftProperties raftProperties,
-                            @Value("${raft.client.apply-timeout-ms:15000}") long applyTimeoutMs,
+                            @Value("${raft.client.apply-timeout-ms:5000}") long applyTimeoutMs,
                             @Value("${raft.client.read-timeout-ms:10000}") long readTimeoutMs) {
         this(raftNode, raftState, kvStateMachine, forwarder, raftProperties, applyTimeoutMs, readTimeoutMs, Clock.systemUTC());
     }

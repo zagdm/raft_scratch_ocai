@@ -215,7 +215,7 @@ try {
   $r = Post-Lock $newLeaderUri 'k-alive' 'o2' 60
   $allOk = (Expect "k-alive renew by o2 on new leader" ($r.status -eq 200) $r.text) -and $allOk
   $r = Post-Release $newLeaderUri 'k-alive' 'o3'
-  $allOk = (Expect "k-alive wrong owner release (412 lease_changed)" ($r.status -eq 412 -and $r.body.error -eq 'lease_changed') $r.text) -and $allOk
+  $allOk = (Expect "k-alive wrong owner release (412 owner_retired)" ($r.status -eq 412 -and $r.body.error -eq 'owner_retired') $r.text) -and $allOk
   $r = Post-Release $newLeaderUri 'k-alive' 'o2'
   $allOk = (Expect "k-alive released by o2 on new leader" ($r.status -eq 200) $r.text) -and $allOk
   $r = Post-Lock $newLeaderUri 'k-alive' 'o3' 30

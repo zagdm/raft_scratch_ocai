@@ -171,7 +171,7 @@ $allOk = (Expect "value == 3" ($r.status -eq 200 -and $r.body.value -eq 3) $r.js
 
 Write-Step "9. POST /release wrong owner while held"
 $r = Invoke-Json 'POST' "$base/release" '{"key":"res","owner_id":"o2"}'
-$allOk = (Expect "status 412 lease_changed" ($r.status -eq 412 -and $r.body.error -eq 'lease_changed') ("status=$($r.status) body=$($r.text)")) -and $allOk
+$allOk = (Expect "status 412 owner_retired" ($r.status -eq 412 -and $r.body.error -eq 'owner_retired') ("status=$($r.status) body=$($r.text)")) -and $allOk
 
 Write-Step "10. POST /release by owner"
 $r = Invoke-Json 'POST' "$base/release" '{"key":"res","owner_id":"o1"}'

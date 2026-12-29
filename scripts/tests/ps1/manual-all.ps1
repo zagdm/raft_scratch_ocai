@@ -40,6 +40,7 @@ $tests = @(
   @{ Name = 'manual-leader-failover';          Script = 'manual-leader-failover.ps1';          NeedsStartupTimeout = $true;  ExtraArgs = @() }
   @{ Name = 'manual-leader-write-follower-catchup'; Script = 'manual-leader-write-follower-catchup.ps1'; NeedsStartupTimeout = $true; ExtraArgs = @() }
   @{ Name = 'manual-load-follower-catchup';    Script = 'manual-load-follower-catchup.ps1';    NeedsStartupTimeout = $true;  ExtraArgs = @() }
+  @{ Name = 'manual-large-value';               Script = 'manual-large-value.ps1';               NeedsStartupTimeout = $true;  ExtraArgs = @() }
   @{ Name = 'manual-lock-query-cas';            Script = 'manual-lock-query-cas.ps1';            NeedsStartupTimeout = $true;  ExtraArgs = @() }
   @{ Name = 'manual-lock-ttl';                  Script = 'manual-lock-ttl.ps1';                  NeedsStartupTimeout = $true;  ExtraArgs = @() }
   @{ Name = 'manual-lock-leader-failover';     Script = 'manual-lock-leader-failover.ps1';     NeedsStartupTimeout = $true;  ExtraArgs = @() }

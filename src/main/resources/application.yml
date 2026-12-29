@@ -26,7 +26,7 @@ raft:
     connect-timeout-ms: 1000
     read-timeout-ms: 10000
   client:
-    apply-timeout-ms: 15000
+    apply-timeout-ms: 5000
     read-timeout-ms: 10000
 
 cluster:

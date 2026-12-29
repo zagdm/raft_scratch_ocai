@@ -276,7 +276,7 @@ curl -i -sS -X POST http://localhost:18080/raft/log -H "Content-Type: applicatio
 ## Тесты
 
 ```bash
-mvn test    # 89 тестов в 23 классах, BUILD SUCCESS
+mvn test    # 92 теста в 23 классах, BUILD SUCCESS
 ```
 
 Maven-тесты не запускают `.cmd`-скрипты и JAR; один smoke-тест поднимает три Spring Boot-контекста на случайных портах, остальные работают in-memory. Подробности о покрытии — в `docs/TEST-CONTEXT.md`.
@@ -298,7 +298,7 @@ scripts\tests\adhoc.cmd -h
 - Логи только в консоль: для `com.myraft` используется отдельный Raft-appender с MDC `[nodeId/term/role]`, для Spring/Tomcat — обычный appender без MDC
 - `start-cluster.cmd` вызывает `start-node.cmd` в цикле
 - Через флаг `--jvm` можно передавать любые JVM-параметры в запуск
-- Таймауты (`application.yml`): heartbeat — 200 мс, election — 750–1050 мс, Raft RPC connect/read — 1000/10000 мс (большие значения лога и fsync), ожидание apply — 15000 мс, ожидание readiness чтения — 10000 мс
+- Таймауты (`application.yml`): heartbeat — 200 мс, election — 750–1050 мс, Raft RPC connect/read — 1000/10000 мс (большие значения лога и fsync), ожидание apply — 5000 мс, ожидание readiness чтения — 10000 мс
 - Репликация (`application.yml`): не более `raft.replication-batch-size: 500` записей лога в одном `AppendEntries`/heartbeat; остаток догоняется следующими раундами
 - Персистятся `currentTerm`, `votedFor` и лог (`formatVersion=2`); `role`, `leaderId`, `commitIndex`, `lastApplied`, `nextIndex`/`matchIndex` — volatile и пересчитываются после рестарта
 - Снапшоты, pre-vote и динамическая конфигурация кластера не реализованы
