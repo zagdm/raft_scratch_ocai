@@ -149,7 +149,10 @@ public class RaftNode {
             if (!upToDate) {
                 if (request.getTerm() > before.currentTerm()) {
                     raftState.updateTermAndVote(request.getTerm(), null);
-                    becomeFollowerLocked(null, true);
+                    // Терм и роль обновляем (§5.1), но election timer сбрасываем только за выданный
+                    // голос или принятый AppendEntries (§5.2): иначе изолированный узел с разогнанным
+                    // термом и отставшим логом вечно сбрасывает таймеры живых узлов без выдачи голоса.
+                    becomeFollowerLocked(null, false);
                 }
                 RaftStateSnapshot after = raftState.snapshot();
                 return new RequestVoteOutcome(RequestVoteEvent.REJECTED_LOG_NOT_UP_TO_DATE,
@@ -866,12 +869,12 @@ public class RaftNode {
                         targets.get(0).leaderCommit(), lastLogIndex);
             }
             for (ReplicationTarget target : targets) {
-                // Пустые heartbeat'ы шлём всегда (сбрасывают election timer), но если на пире
-                // уже есть непустой батч в полёте, не дублируем его: только heartbeat.
-                List<LogEntry> entries = rpcClient.hasInFlightAppendEntries(target.peer())
-                        ? List.of() : target.entries();
+                // Не более одного AppendEntries в полёте на пира гарантирует RaftRpcClient
+                // (иначе вернёт completedFuture(null) и callback не вызовется с ответом).
+                // В req и в handleAppendEntriesResponse передаём один и тот же target.entries(),
+                // чтобы matchIndex/nextIndex продвигались только по реально отправленному батчу.
                 AppendEntriesRequest req = new AppendEntriesRequest(target.term(), raftProperties.getNodeId(),
-                        target.prevLogIndex(), target.prevLogTerm(), entries, target.leaderCommit());
+                        target.prevLogIndex(), target.prevLogTerm(), target.entries(), target.leaderCommit());
                 rpcClient.appendEntries(target.peer(), req).thenAccept(resp -> {
                     if (resp != null) {
                         handleAppendEntriesResponse(target, resp);

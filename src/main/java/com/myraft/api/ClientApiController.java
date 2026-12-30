@@ -14,6 +14,8 @@ import com.myraft.raft.ApplyTimeoutException;
 import com.myraft.raft.EntryLostException;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.RaftState.RaftStateSnapshot;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -34,6 +36,8 @@ import java.util.List;
  */
 @RestController
 public class ClientApiController {
+    private static final Logger log = LoggerFactory.getLogger(ClientApiController.class);
+
     private final ClientApiService clientApiService;
     private final RaftState raftState;
     private final RaftProperties raftProperties;
@@ -71,9 +75,22 @@ public class ClientApiController {
         return ResponseEntity.ok(clientApiService.get(key));
     }
 
+    /**
+     * Контракт docs/openapi_bench_v2.json: узел отдаёт свой локальный журнал (200) независимо
+     * от роли, известного лидера и кворума. Ошибки операции — только 500 {"error":"internal_error"}
+     * (и 503 log_unavailable, если журнал недоступен); 307/404/409/412/422 и коды
+     * leader_unknown/leader_not_ready/apply_timeout запрещены, поэтому исключения
+     * перехватываются локально, не попадая в общие @ExceptionHandler.
+     */
     @GetMapping("/log")
-    public ResponseEntity<List<HashtablePostOutput>> log() {
-        return ResponseEntity.ok(clientApiService.log());
+    public ResponseEntity<?> log() {
+        try {
+            return ResponseEntity.ok(clientApiService.log());
+        } catch (Exception e) {
+            log.warn("GET /log failed to read local journal", e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(ApiErrorResponse.of("internal_error"));
+        }
     }
 
     @ExceptionHandler(ClientValidationException.class)

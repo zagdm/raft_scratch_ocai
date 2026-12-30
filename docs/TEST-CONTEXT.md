@@ -43,8 +43,8 @@ Maven в PATH отсутствует; на этой машине использ�
 | `MyRaftApplicationTests` | 1 | загрузка Spring-контекста приложения |
 | `api.dto.StatusResponseJsonTest` | 1 | JSON `GET /status`, свойство `isLeader` |
 | `api.RawRaftLogApiTest` | 8 | `POST /raft/log` с сырым payload → `{index, term, result}`: непрозрачный результат KV (`previousValue`/`value`), JSON `null`, `503` с `leaderId` с фолловера и `leaderId=null` без лидера, `400` на неизвестный `type`/`NOOP`, `504` apply-timeout с догоном после рестарта; `GET /raft/log` с `payload` без NoOp после смены лидера/рестарта; round-trip JSON-типов |
-| `api.ClientApiKvTest` | 7 | клиентские `/query`/`/log`: запись `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, absent-key `404 {"error":"not_found"}`, `/log` только PUT в порядке apply без NoOp/координат; FastAPI-валидация `422`; `307` redirect на лидера (без forward); `503 leader_unknown`; `503 apply_timeout` и отсутствие unapplied entry в `/log` |
-| `api.ClientApiReadinessTest` | 4 | readiness-gate для `GET /query` и `GET /log`: лидер готов всегда, follower и candidate — после применения до известного `leaderCommit`; `503 leader_unknown` без известного коммита/до догонки; изолированный candidate после догонки отдаёт применённые данные сразу |
+| `api.ClientApiKvTest` | 9 | клиентские `/query`/`/log`: запись `200 {"leader_log_index":...}`, чтение, все JSON-типы и `null`, absent-key `404 {"error":"not_found"}`; `/log` по `openapi_bench_v2.json` — только PUT из локального лога (включая uncommitted/unapplied и повторы) без NoOp/CAS/lock/release/координат, обязательный `value` (`null` в т.ч.), без readiness-gate, ошибки только `500 internal_error` (не `422`/`leader_unknown`/`apply_timeout`); FastAPI-валидация `422`; `307` redirect на лидера (без forward); `503 leader_unknown`; `503 apply_timeout` и присутствие uncommitted entry в `/log` |
+| `api.ClientApiReadinessTest` | 4 | readiness-gate для `GET /query`: лидер готов всегда, follower и candidate — после применения до известного `leaderCommit`; `503 leader_unknown` без известного коммита/до догонки; изолированный candidate после догонки отдаёт применённые данные сразу; `GET /log` отдаёт `200` локальный журнал без readiness-gate |
 | `api.ClientApiCasTest` | 1 | `POST /cas`: `ok/not_found/mismatch`, `null`-семантика, проверка отсутствующих/лишних полей (`422`) |
 | `api.ClientApiLockTest` | 2 | `POST /lock`/`/release`: `lease_held/owner_retired`, renew/release; failover-сценарий со смешанными TTL (часть lock’ов истекла до смены лидера, часть активна) — корректная семантика на новом лидере и сохранность KV |
 | `api.forwarding.LeaderRequestForwarderTest` | 4 | пересылка на вычисленный URL лидера, заголовок `X-Raft-Forward-Hops`, неизменённый статус/тело ответа лидера и ошибка при неизвестном лидере (механизм сохранён) |
@@ -64,7 +64,7 @@ Maven в PATH отсутствует; на этой машине использ�
 | `raft.storage.FileRaftStorageTest` | 5 | запись/чтение файла, перезапись, лог вместе с term/vote, fail-fast на отсутствии/старом/неизвестном `formatVersion` |
 | `raft.storage.FileRaftStorageRestartTest` | 1 | рестарт: term/vote/лог и `formatVersion=2` восстанавливаются, `commitIndex`/`lastApplied`/роль/`leaderId` сбрасываются |
 
-Итого 92 теста в 23 классах. Отказоустойчивость и REST API покрываются тестами
+Итого 94 теста в 23 классах. Отказоустойчивость и REST API покрываются тестами
 `RaftReplicationTest`, `FileRaftStorageRestartTest`, `RawRaftLogApiTest`, `ClientApi*Test`,
 `LargeValueSmokeTest` и `LeaderRequestForwarderTest`.
 

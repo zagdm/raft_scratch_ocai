@@ -120,7 +120,7 @@ GET /query?key=greeting
 
 ### Список записей лога
 
-`GET /log` отдаёт все применённые пользовательские `PUT`-команды в порядке индекса лога (`index <= lastApplied`; включая повторные записи по одному ключу); NoOp, CAS и lock/release-команды и координаты `index`/`term` не включаются:
+`GET /log` (контракт `docs/openapi_bench_v2.json`) отдаёт команды `POST /query` из локального лога в порядке возрастания индекса (включая ещё не зафиксированные и не применённые записи и повторные записи по одному ключу, с обязательным полем `value`, в том числе `null`) без readiness-gate — `200` на любом узле при выборах, изоляции и неизвестном лидере; NoOp, CAS и lock/release-команды и координаты `index`/`term` не включаются. Ошибки операции — только `500 {"error":"internal_error"}` или `503 {"error":"log_unavailable"}` (никогда `307/404/409/412/422` или `leader_unknown`/`apply_timeout`):
 
 ```json
 [{"key":"greeting","value":"hello"}]
@@ -276,7 +276,7 @@ curl -i -sS -X POST http://localhost:18080/raft/log -H "Content-Type: applicatio
 ## Тесты
 
 ```bash
-mvn test    # 92 теста в 23 классах, BUILD SUCCESS
+mvn test    # 94 теста в 23 классах, BUILD SUCCESS
 ```
 
 Maven-тесты не запускают `.cmd`-скрипты и JAR; один smoke-тест поднимает три Spring Boot-контекста на случайных портах, остальные работают in-memory. Подробности о покрытии — в `docs/TEST-CONTEXT.md`.

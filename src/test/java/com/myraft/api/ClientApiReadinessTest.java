@@ -68,8 +68,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Readiness-gate локальных чтений: лидер готов всегда, follower и candidate — после применения
- * до известного leaderCommit. GET /query и GET /log возвращают 503 leader_unknown, пока
- * leaderCommit неизвестен или лог не догнан.
+ * до известного leaderCommit. GET /query возвращает 503 leader_unknown, пока
+ * leaderCommit неизвестен или лог не догнан. GET /log отдаёт локальный журнал без readiness-gate.
  */
 class ClientApiReadinessTest {
     @Test
@@ -106,8 +106,10 @@ class ClientApiReadinessTest {
             MvcResult getResult = follower.mvc().perform(get("/query").param("key", "k")).andReturn();
             assertApiError(getResult, 503, "leader_unknown", null);
 
-            MvcResult logResult = follower.mvc().perform(get("/log")).andReturn();
-            assertApiError(logResult, 503, "leader_unknown", null);
+            // GET /log не использует readiness-gate: сразу отдаёт локальный журнал (200).
+            follower.mvc().perform(get("/log"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(0)));
 
             // После репликации follower догоняет leaderCommit и становится ready.
             leader.replicate();
@@ -196,8 +198,8 @@ class ClientApiReadinessTest {
                     .andExpect(status().isServiceUnavailable())
                     .andExpect(jsonPath("$.error").value("leader_unknown"));
             candidate.mvc().perform(get("/log"))
-                    .andExpect(status().isServiceUnavailable())
-                    .andExpect(jsonPath("$.error").value("leader_unknown"));
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(0)));
         }
     }
 

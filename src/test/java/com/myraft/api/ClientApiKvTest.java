@@ -46,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -127,6 +128,97 @@ class ClientApiKvTest {
                     .andExpect(jsonPath("$[2].value").value(3));
         }
     }
+
+    @Test
+    void clientLogExcludesCasLockReleaseAndNoOp() throws Exception {
+        try (Cluster cluster = new Cluster(1)) {
+            Node node = cluster.node("node-1");
+            node.fireElection();
+            MockMvc mvc = node.mvc();
+
+            mvc.perform(postQuery("{\"key\":\"a\",\"value\":1}")).andExpect(status().isOk());
+            mvc.perform(post("/cas").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"a\",\"expected\":1,\"new\":2}"))
+                    .andExpect(status().isOk());
+            mvc.perform(post("/lock").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"lock\",\"owner_id\":\"o1\",\"ttl\":30}"))
+                    .andExpect(status().isOk());
+            mvc.perform(post("/release").contentType(APPLICATION_JSON)
+                            .content("{\"key\":\"lock\",\"owner_id\":\"o1\"}"))
+                    .andExpect(status().isOk());
+            mvc.perform(postQuery("{\"key\":\"a\",\"value\":null}")).andExpect(status().isOk());
+
+            mvc.perform(get("/log"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$", hasSize(2)))
+                    .andExpect(jsonPath("$[0].key").value("a"))
+                    .andExpect(jsonPath("$[0].value").value(1))
+                    .andExpect(jsonPath("$[1].key").value("a"))
+                    .andExpect(jsonPath("$[1]", hasKey("value")))
+                    .andExpect(jsonPath("$[1].value").value(nullValue()))
+                    .andExpect(jsonPath("$[1].index").doesNotExist())
+                    .andExpect(jsonPath("$[1].term").doesNotExist());
+        }
+    }
+
+    /**
+     * Контракт docs/openapi_bench_v2.json для GET /log: ошибки операции — только
+     * 500 {"error":"internal_error"} (или 503 log_unavailable при недоступном журнале).
+     * Никогда не 422 (в т.ч. от IllegalArgumentException), не 307/404/409/412,
+     * не leader_unknown/leader_not_ready/apply_timeout и не пустой массив вместо ошибки.
+     */
+    @Test
+    void clientLogErrorsFollowOpenapiBenchV2Contract() throws Exception {
+        RaftProperties props = new RaftProperties();
+        props.setNodeId("node-1");
+        RaftState state = new RaftState(new InMemoryRaftStorage());
+        java.util.concurrent.atomic.AtomicReference<Object> behavior = new java.util.concurrent.atomic.AtomicReference<>();
+        ClientApiService service = new ClientApiService(null, state, null, null, props, 100, 100,
+                java.time.Clock.systemUTC()) {
+            @Override
+            public List<com.myraft.api.dto.HashtablePostOutput> log() {
+                Object b = behavior.get();
+                if (b instanceof RuntimeException ex) {
+                    throw ex;
+                }
+                @SuppressWarnings("unchecked")
+                List<com.myraft.api.dto.HashtablePostOutput> list = (List<com.myraft.api.dto.HashtablePostOutput>) b;
+                return list;
+            }
+        };
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new ClientApiController(service, state, props)).build();
+
+        // Иначе общий @ExceptionHandler(IllegalArgumentException) превратит ошибку журнала в 422 value_error.
+        behavior.set(new IllegalArgumentException("corrupted local entry"));
+        mvc.perform(get("/log"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$", hasKey("error")))
+                .andExpect(jsonPath("$.error").value("internal_error"))
+                .andExpect(jsonPath("$.detail").doesNotExist())
+                .andExpect(jsonPath("$.leaderId").doesNotExist());
+
+        // Даже случайно проброшенные ошибки лидера/apply не должны уходить клиенту журнала.
+        behavior.set(new LeaderUnavailableException("leader_unknown", null));
+        mvc.perform(get("/log"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error").value("internal_error"));
+
+        behavior.set(new com.myraft.raft.ApplyTimeoutException("apply timeout", null));
+        mvc.perform(get("/log"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error").value("internal_error"));
+
+        // Штатный путь — полный локальный массив, поле value присутствует и для JSON null.
+        behavior.set(List.of(new com.myraft.api.dto.HashtablePostOutput(
+                "k", com.fasterxml.jackson.databind.node.NullNode.instance)));
+        mvc.perform(get("/log"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].key").value("k"))
+                .andExpect(jsonPath("$[0]", hasKey("value")))
+                .andExpect(jsonPath("$[0].value").value(nullValue()));
+    }
+
     @Test
     void allJsonValueTypesRoundTripAndJsonNullStaysNull() throws Exception {
         try (Cluster cluster = new Cluster(1)) {
@@ -259,7 +351,7 @@ class ClientApiKvTest {
         }
     }
     @Test
-    void applyTimeoutReturns503AndUnappliedEntryIsNotInClientLog() throws Exception {
+    void applyTimeoutReturns503AndUncommittedEntryIsIncludedInClientLog() throws Exception {
         try (Cluster cluster = new Cluster(3, 100)) {
             Node leader = cluster.node("node-1");
             Node follower = cluster.node("node-2");
@@ -280,9 +372,12 @@ class ClientApiKvTest {
             assertApiError(result, 503, "apply_timeout", null);
 
             assertEquals(1, leader.state.getCommitIndex(), "entry must stay uncommitted without quorum");
+            assertEquals(1, leader.state.getLastApplied(), "entry must not be applied without quorum");
             leader.mvc().perform(get("/log"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$", hasSize(0)));
+                    .andExpect(jsonPath("$", hasSize(1)))
+                    .andExpect(jsonPath("$[0].key").value("pending"))
+                    .andExpect(jsonPath("$[0].value").value("v"));
         }
     }
 

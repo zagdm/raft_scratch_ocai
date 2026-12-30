@@ -272,26 +272,25 @@ public class ClientApiService {
         }
     }
 
-    /** Пользовательские PUT-команды в порядке индекса; NoOp и координаты не отдаём. */
+    /**
+     * Пользовательские PUT-команды из локального лога в порядке индекса; NoOp, CAS,
+     * lock/release и координаты не отдаём. Без readiness-gate и фильтра по lastApplied:
+     * по контракту docs/openapi_bench_v2.json узел сразу отдаёт весь локальный журнал,
+     * включая ещё не зафиксированные и не применённые записи.
+     */
     public List<HashtablePostOutput> log() {
         RaftStateSnapshot stateSnapshot = raftState.snapshot();
         updateMdc(stateSnapshot);
         try {
-            requireReadReady(stateSnapshot);
             RaftLog snapshot = raftState.logSnapshot();
-            long lastApplied = raftState.getLastApplied();
             List<HashtablePostOutput> result = new ArrayList<>();
             for (LogEntry entry : snapshot.entries()) {
-                if (entry.index() > lastApplied) {
-                    break;
-                }
                 if (entry.command() instanceof UserCommand user
                         && user.payload() instanceof PutCommand put) {
                     result.add(new HashtablePostOutput(put.key(), put.value()));
                 }
             }
-            log.info("client log read count={} lastIndex={} lastApplied={}", result.size(),
-                    snapshot.lastIndex(), lastApplied);
+            log.info("client log read count={} lastIndex={}", result.size(), snapshot.lastIndex());
             return result;
         } finally {
             clearMdc();

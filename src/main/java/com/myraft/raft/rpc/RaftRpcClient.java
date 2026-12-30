@@ -5,6 +5,7 @@ import com.myraft.raft.rpc.dto.AppendEntriesRequest;
 import com.myraft.raft.rpc.dto.AppendEntriesResponse;
 import com.myraft.raft.rpc.dto.RequestVoteRequest;
 import com.myraft.raft.rpc.dto.RequestVoteResponse;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -16,14 +17,31 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @Component
 public class RaftRpcClient {
     private static final Logger log = LoggerFactory.getLogger(RaftRpcClient.class);
+    private static final AtomicInteger RPC_THREAD_SEQ = new AtomicInteger();
     private final RestTemplate restTemplate;
     private final ClusterProperties clusterProperties;
-    /** Не более одного непустого AppendEntries в полёте на пира; пустые heartbeats не ограничиваются. */
+    /**
+     * Не более одного AppendEntries (включая пустые heartbeats) в полёте на пира:
+     * изолированный/зависший пир занимает максимум один RPC-поток и не копит очередь запросов.
+     */
     private final Set<String> appendEntriesInFlight = ConcurrentHashMap.newKeySet();
+    /**
+     * Блокирующие HTTP RPC выполняются в отдельном пуле, а не в ForkJoinPool.commonPool():
+     * зависшие вызовы к изолированному пиру не должны блокировать потоки общего пула,
+     * через которые идут AppendEntries/RequestVote к живым узлам кворума.
+     */
+    private final ExecutorService rpcExecutor = Executors.newCachedThreadPool(r -> {
+        Thread thread = new Thread(r, "raft-rpc-" + RPC_THREAD_SEQ.incrementAndGet());
+        thread.setDaemon(true);
+        return thread;
+    });
 
     public RaftRpcClient(RestTemplate restTemplate, ClusterProperties clusterProperties) {
         this.restTemplate = restTemplate;
@@ -50,16 +68,13 @@ public class RaftRpcClient {
             } finally {
                 MDC.clear();
             }
-        });
+        }, rpcExecutor);
     }
 
     public CompletableFuture<AppendEntriesResponse> appendEntries(String peer, AppendEntriesRequest request) {
         String url = peer + "/raft/appendEntries";
         int entriesCount = request.getEntries() == null ? 0 : request.getEntries().size();
-        // Не более одного непустого AppendEntries на пира в полёте; пустые heartbeats
-        // не ограничиваются, чтобы сбрасывать election timer во время fsync большого батча.
-        boolean trackInFlight = entriesCount > 0;
-        if (trackInFlight && !appendEntriesInFlight.add(peer)) {
+        if (!appendEntriesInFlight.add(peer)) {
             return CompletableFuture.completedFuture(null);
         }
         Map<String, String> mdc = MDC.getCopyOfContextMap();
@@ -79,22 +94,19 @@ public class RaftRpcClient {
                     log.trace("heartbeat failed {}: {}", peer, e.getMessage());
                     return null;
                 } finally {
-                    if (trackInFlight) {
-                        appendEntriesInFlight.remove(peer);
-                    }
+                    appendEntriesInFlight.remove(peer);
                     MDC.clear();
                 }
-            });
+            }, rpcExecutor);
         } catch (RuntimeException e) {
-            if (trackInFlight) {
-                appendEntriesInFlight.remove(peer);
-            }
+            appendEntriesInFlight.remove(peer);
             throw e;
         }
     }
 
-    public boolean hasInFlightAppendEntries(String peer) {
-        return appendEntriesInFlight.contains(peer);
+    @PreDestroy
+    public void shutdown() {
+        rpcExecutor.shutdownNow();
     }
 
     public java.util.List<String> getPeers() {
