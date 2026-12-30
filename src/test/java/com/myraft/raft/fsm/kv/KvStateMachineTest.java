@@ -130,7 +130,7 @@ class KvStateMachineTest {
     }
 
     @Test
-    void releaseDistinguishesForeignOwnerFromFormerOwner() {
+    void releaseByForeignOrFormerOwnerReturnsOwnerRetired() {
         KvStateMachine sm = new KvStateMachine();
 
         sm.apply(1, new LockCommand("res", "o1", 10, 11_000));
@@ -138,9 +138,9 @@ class KvStateMachineTest {
         assertEquals(LeaseResult.Status.OWNER_RETIRED,
                 ((LeaseResult) sm.apply(2, new ReleaseCommand("res", "stranger", 11_500)).value()).status());
 
-        // Старый владелец после истечения и перехвата ключа другим -> lease_changed.
+        // Старый владелец после истечения и перехвата ключа другим -> owner_retired.
         sm.apply(3, new LockCommand("res", "o2", 10, 21_000));
-        assertEquals(LeaseResult.Status.LEASE_CHANGED,
+        assertEquals(LeaseResult.Status.OWNER_RETIRED,
                 ((LeaseResult) sm.apply(4, new ReleaseCommand("res", "o1", 11_500)).value()).status());
         assertEquals(LeaseResult.Status.RELEASED,
                 ((LeaseResult) sm.apply(5, new ReleaseCommand("res", "o2", 11_500)).value()).status());

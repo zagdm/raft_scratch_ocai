@@ -8,7 +8,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -20,8 +19,6 @@ public class KvStateMachine implements StateMachine<Object> {
 
     private final Map<String, JsonNode> kv = new ConcurrentHashMap<>();
     private final Map<String, LeaseRecord> leases = new ConcurrentHashMap<>();
-    /** Ключ → owner_id, когда-либо владевшие арендой (для различения owner_retired и lease_changed). */
-    private final Map<String, Set<String>> previousOwners = new ConcurrentHashMap<>();
 
     private record LeaseRecord(String ownerId, long expiresAtEpochMs, boolean active) {
         boolean isActiveAt(long nowEpochMs) {
@@ -56,7 +53,6 @@ public class KvStateMachine implements StateMachine<Object> {
             if (current != null && current.isActiveAt(now)) {
                 if (current.ownerId().equals(lock.ownerId())) {
                     leases.put(lock.key(), new LeaseRecord(lock.ownerId(), lock.expiresAtEpochMs(), true));
-                    rememberOwner(lock.key(), lock.ownerId());
                     log.debug("kv applied index={} key={} op=lock status=renewed", index, lock.key());
                     return new ApplyResult<>(null, new LeaseResult(LeaseResult.Status.RENEWED), index);
                 }
@@ -69,7 +65,6 @@ public class KvStateMachine implements StateMachine<Object> {
                 return new ApplyResult<>(null, new LeaseResult(LeaseResult.Status.OWNER_RETIRED), index);
             }
             leases.put(lock.key(), new LeaseRecord(lock.ownerId(), lock.expiresAtEpochMs(), true));
-            rememberOwner(lock.key(), lock.ownerId());
             log.debug("kv applied index={} key={} op=lock status=acquired", index, lock.key());
             return new ApplyResult<>(null, new LeaseResult(LeaseResult.Status.ACQUIRED), index);
         }
@@ -77,14 +72,6 @@ public class KvStateMachine implements StateMachine<Object> {
             long now = release.commandEpochMs();
             LeaseRecord current = leases.get(release.key());
             if (current == null || !current.ownerId().equals(release.ownerId())) {
-                // lease_changed только для бывшего владельца этого ключа: чужая аренда
-                // этого владельца никогда не действовала => owner_retired.
-                boolean wasOwner = previousOwners.getOrDefault(release.key(), Set.of())
-                        .contains(release.ownerId());
-                if (current != null && current.isActiveAt(now) && wasOwner) {
-                    log.debug("kv applied index={} key={} op=release status=lease_changed", index, release.key());
-                    return new ApplyResult<>(null, new LeaseResult(LeaseResult.Status.LEASE_CHANGED), index);
-                }
                 log.debug("kv applied index={} key={} op=release status=owner_retired", index, release.key());
                 return new ApplyResult<>(null, new LeaseResult(LeaseResult.Status.OWNER_RETIRED), index);
             }
@@ -98,10 +85,6 @@ public class KvStateMachine implements StateMachine<Object> {
         }
         throw new IllegalArgumentException("unsupported KV command type: "
                 + (command == null ? "null" : command.getClass().getName()));
-    }
-
-    private void rememberOwner(String key, String ownerId) {
-        previousOwners.computeIfAbsent(key, ignored -> ConcurrentHashMap.newKeySet()).add(ownerId);
     }
 
     /** Чтение текущего значения; мутации по-прежнему идут только через apply. */

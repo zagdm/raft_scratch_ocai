@@ -8,7 +8,7 @@ param(
 if ($Help) {
   Write-Host "manual-lock-query-cas.ps1 - self-contained live cluster test (starts/stops nodes)."
   Write-Host "Starts 2 of N nodes, then checks: PUT/GET for string+object, LOCK/renew, PUT+CAS while lock held, conflicting LOCK, wrong-owner release, RELEASE/retired release, PUT+CAS after unlock."
-  Write-Host "Shows KV (/query,/cas) independence from lease namespace and CAS/lock error cases (mismatch, lease_held, lease_changed, owner_retired)."
+  Write-Host "Shows KV (/query,/cas) independence from lease namespace and CAS/lock error cases (mismatch, lease_held, owner_retired)."
   Write-Host ""
   Write-Host "Params:"
   Write-Host "  -BasePort <int>          Base HTTP port (default: 18080; uses BasePort, BasePort+1)"

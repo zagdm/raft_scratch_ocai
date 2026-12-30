@@ -866,8 +866,12 @@ public class RaftNode {
                         targets.get(0).leaderCommit(), lastLogIndex);
             }
             for (ReplicationTarget target : targets) {
+                // Пустые heartbeat'ы шлём всегда (сбрасывают election timer), но если на пире
+                // уже есть непустой батч в полёте, не дублируем его: только heartbeat.
+                List<LogEntry> entries = rpcClient.hasInFlightAppendEntries(target.peer())
+                        ? List.of() : target.entries();
                 AppendEntriesRequest req = new AppendEntriesRequest(target.term(), raftProperties.getNodeId(),
-                        target.prevLogIndex(), target.prevLogTerm(), target.entries(), target.leaderCommit());
+                        target.prevLogIndex(), target.prevLogTerm(), entries, target.leaderCommit());
                 rpcClient.appendEntries(target.peer(), req).thenAccept(resp -> {
                     if (resp != null) {
                         handleAppendEntriesResponse(target, resp);

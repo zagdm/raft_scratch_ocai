@@ -15,8 +15,8 @@ spring:
 
 raft:
   node-id: node-1
-  election-timeout-min-ms: 750
-  election-timeout-max-ms: 1050
+  election-timeout-min-ms: 2500
+  election-timeout-max-ms: 3500
   heartbeat-interval-ms: 200
   # Максимум записей лога в одном AppendEntries/heartbeat.
   replication-batch-size: 500
@@ -26,7 +26,7 @@ raft:
     connect-timeout-ms: 1000
     read-timeout-ms: 10000
   client:
-    apply-timeout-ms: 5000
+    apply-timeout-ms: 10000
     read-timeout-ms: 10000
 
 cluster:

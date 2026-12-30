@@ -35,7 +35,7 @@ public class RawRaftLogService {
     private final long applyTimeoutMs;
 
     public RawRaftLogService(RaftNode raftNode, RaftState raftState,
-                             @Value("${raft.client.apply-timeout-ms:5000}") long applyTimeoutMs) {
+                             @Value("${raft.client.apply-timeout-ms:10000}") long applyTimeoutMs) {
         this.raftNode = raftNode;
         this.raftState = raftState;
         this.applyTimeoutMs = applyTimeoutMs;

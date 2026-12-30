@@ -10,11 +10,11 @@ state machine с KV-конкретизацией, репликацией/ком�
 ## Стек и структура
 - Java 21, Spring Boot 3.3.5, Maven (`spring-boot-starter-web`, `spring-boot-configuration-processor`, `spring-boot-starter-test`).
 - Основные пакеты: `api`, `api.forwarding`, `api.dto`, `config`, `raft.model`, `raft.fsm`, `raft.fsm.kv`, `raft.rpc`, `raft.rpc.dto`, `raft.storage`, `raft.timer`, `raft` (`RaftNode`).
-- Конфигурация (`application.yml`, по умолчанию): `raft.election-timeout-min-ms=750`, `raft.election-timeout-max-ms=1050`, `raft.heartbeat-interval-ms=200`, `raft.replication-batch-size=500`, `raft.storage-path=data/raft-state.json`, `raft.rpc.connect-timeout-ms=1000`, `raft.rpc.read-timeout-ms=10000`, `raft.client.apply-timeout-ms=5000`, `raft.client.read-timeout-ms=10000`, `server.tomcat.max-swallow-size=-1`; отдельный forward-`RestTemplate` — connect-timeout `raft.rpc.connect-timeout-ms`, read-timeout `apply-timeout-ms + 5s`.
+- Конфигурация (`application.yml`, по умолчанию): `raft.election-timeout-min-ms=2500`, `raft.election-timeout-max-ms=3500`, `raft.heartbeat-interval-ms=200`, `raft.replication-batch-size=500`, `raft.storage-path=data/raft-state.json`, `raft.rpc.connect-timeout-ms=1000`, `raft.rpc.read-timeout-ms=10000`, `raft.client.apply-timeout-ms=10000`, `raft.client.read-timeout-ms=10000`, `server.tomcat.max-swallow-size=-1`; отдельный forward-`RestTemplate` — connect-timeout `raft.rpc.connect-timeout-ms`, read-timeout `apply-timeout-ms + 5s`.
 - Тесты: `mvn test` — 92 теста, BUILD SUCCESS (23 класса): `MyRaftApplicationTests` (`@SpringBootTest` contextLoads), `StatusResponseJsonTest`, `api.RawRaftLogApiTest`, `api.ClientApiKvTest`, `api.ClientApiReadinessTest`, `api.ClientApiCasTest`, `api.ClientApiLockTest`, `api.LargeValueSmokeTest`, `api.forwarding.LeaderRequestForwarderTest`, `RaftElectionTest`, `RaftNodeElectionTest`, `RaftStateAtomicityTest`, `raft.RaftNodeApplyTest`, `raft.RaftReplicationTest`, `raft.rpc.RaftRpcOutcomeTest`, `raft.rpc.RaftRpcServiceAtomicityTest`, `FileRaftStorageTest`, `raft.storage.FileRaftStorageRestartTest`, `raft.model.RaftLogTest`, `raft.model.RaftCommandJsonTest`, `raft.fsm.kv.KvStateMachineTest`, `raft.rpc.RaftVoteFreshnessTest`, `raft.rpc.dto.RaftDtoJsonTest`.
 - Тесты отказоустойчивости: `RaftReplicationTest` расширен сценариями гибели лидера/фолловера и перезапуска узла поверх того же `RaftStorage`; `FileRaftStorageRestartTest` проверяет восстановление term/vote/лога и сброс volatile-полей.
 - Тесты Raft-level API: `RawRaftLogApiTest` проверяет запись сырого payload и получение прозрачного `result`, `503` с `leaderId` с фолловера и `503` с `leaderId=null` без лидера, `400` на неизвестный тип/`NOOP`, `504` apply-timeout с догоном после рестарта, `GET /raft/log` без NoOp после смены лидера/рестарта и round-trip JSON-типов. Production-код не затрагивается.
-- Тесты клиентского API: `ClientApiKvTest`/`ClientApiReadinessTest`/`ClientApiCasTest`/`ClientApiLockTest` проверяют `/query`, `/cas`, `/lock`, `/release`, `/log` (только PUT в логе), FastAPI `422`, `307` redirect по всем путям, absent-key `404`, readiness-gate локальных чтений follower/candidate (в т.ч. чтения изолированного candidate после догонки и `503` без известного leaderCommit), apply-timeout, CAS (`mismatch`/`not_found`/`null`-семантика), lease-семантику (`lease_held`, `lease_changed`, `owner_retired`, включая чужой release и перехват бывшим владельцем) и сценарий failover со смешанными TTL (истёкшие/активные lock’и); `KvStateMachineTest` покрывает PUT/CAS/lease expiry; `RaftNodeApplyTest` — `EntryLostException` при step-down во время ожидания apply; `LeaderRequestForwarderTest` — URL лидера, заголовок hops, pass-through ответа и разрешение лидера через `cluster.node-urls`.
+- Тесты клиентского API: `ClientApiKvTest`/`ClientApiReadinessTest`/`ClientApiCasTest`/`ClientApiLockTest` проверяют `/query`, `/cas`, `/lock`, `/release`, `/log` (только PUT в логе), FastAPI `422`, `307` redirect по всем путям, absent-key `404`, readiness-gate локальных чтений follower/candidate (в т.ч. чтения изолированного candidate после догонки и `503` без известного leaderCommit), apply-timeout, CAS (`mismatch`/`not_found`/`null`-семантика), lease-семантику (`lease_held`, `owner_retired`, включая чужой release и перехват бывшим владельцем) и сценарий failover со смешанными TTL (истёкшие/активные lock’и); `KvStateMachineTest` покрывает PUT/CAS/lease expiry; `RaftNodeApplyTest` — `EntryLostException` при step-down во время ожидания apply; `LeaderRequestForwarderTest` — URL лидера, заголовок hops, pass-through ответа и разрешение лидера через `cluster.node-urls`.
 
 ## Контракты ключевых классов
 
@@ -26,7 +26,7 @@ state machine с KV-конкретизацией, репликацией/ком�
   - `PutCommand(key, value)` (`type=PUT`) отвергает пустой `key`, Java `null` нормализуется в `NullNode`; возвращает `ApplyResult(previousValue, value, index)`.
   - `CasCommand(key, expected, newValue)` (`type=CAS`) атомарно сравнивает текущее JSON-значение с `expected` (`null` нормализуется в `NullNode`); результат — `CasResult(Status.OK|NOT_FOUND|MISMATCH, previous, current)`. При `MISMATCH`/`NOT_FOUND` значение не меняется.
   - `LockCommand(key, ownerId, ttlSeconds, expiresAtEpochMs)` (`type=LOCK`) — захват/продление lease; абсолютное время истечения вычисляет лидер до append, поэтому apply детерминирован на всех репликах. Результат — `LeaseResult(ACQUIRED|RENEWED|LEASE_HELD|OWNER_RETIRED)`. Активная аренда другого `ownerId` → `LEASE_HELD`; тот же токен на уже истёкшей/освобождённой аренде → `OWNER_RETIRED`.
-  - `ReleaseCommand(key, ownerId, commandEpochMs)` (`type=RELEASE`) — освобождение lease с зафиксированным лидером временем проверки; результат `LeaseResult(RELEASED|OWNER_RETIRED|LEASE_CHANGED)` (`LEASE_CHANGED` — аренда активна у другого владельца).
+  - `ReleaseCommand(key, ownerId, commandEpochMs)` (`type=RELEASE`) — освобождение lease с зафиксированным лидером временем проверки; результат `LeaseResult(RELEASED|OWNER_RETIRED)`.
   - Lease-key и KV-key с одинаковым именем независимы: блокировка не запрещает `/query` и `/cas`. KV-специфичные ключи логируются только в concrete SM (DEBUG), неизвестная команда → `IllegalArgumentException`.
 - `raft.model.RaftCommand` — sealed-конверт лога: `UserCommand(Command payload)` (`type=USER`) и `NoOpCommand` (`type=NOOP`). `NoOpCommand` — Raft-уровневый маркер, **не команда SM**, до `StateMachine.apply` не доходит. Формат этапа 1 (`type=PUT/NOOP` напрямую) не поддерживается.
 - `LogEntry(index, term, command)` — неизменяемая запись лога; индексы начинаются с 1, `term >= 0`, `command != null`, тип `command` — `RaftCommand`.
@@ -188,7 +188,7 @@ state machine с KV-конкретизацией, репликацией/ком�
   `EntryLostException`, `IllegalArgumentException`/`HttpMessageNotReadableException`).
 
 **Контракт сервиса (API-адаптер):**
-- Конструктор `RawRaftLogService(RaftNode, RaftState, applyTimeoutMs)` (`raft.client.apply-timeout-ms`, по умолчанию 5000 мс).
+- Конструктор `RawRaftLogService(RaftNode, RaftState, applyTimeoutMs)` (`raft.client.apply-timeout-ms`, по умолчанию 10000 мс).
 - `append(command)`: проверяет лидерство по `RaftState.snapshot()`, вызывает
   `RaftNode.appendUserCommand(command)` (узел сам оборачивает payload в `UserCommand`), логирует
   `raw log entry accepted`, читает терм из `RaftState.logSnapshot().termAt(index)`, ждёт
@@ -224,7 +224,7 @@ state machine с KV-конкретизацией, репликацией/ком�
   `412 {"error":"lease_held"|"owner_retired"}`; `307` на фолловере; общие `409/503/422`.
 - `POST /release` — тело `ReleaseInput {key, owner_id}`; такая же проверка готовности лидера и
   `ReleaseCommand` с текущим временем лидера. Успех (`RELEASED`) — `200 {"leader_log_index": <index>}`;
-  `OWNER_RETIRED`/`LEASE_CHANGED` — `412 {"error":"owner_retired"|"lease_changed"}`; `307`, `409/503/422`.
+  `OWNER_RETIRED` — `412 {"error":"owner_retired"}`; `307`, `409/503/422`.
 - `GET /query?key=...` — локальное чтение `KvStateMachine` после readiness-gate (`awaitReadReady`
   с `raft.client.read-timeout-ms`, по умолчанию 10000 мс): лидер готов всегда, follower и candidate —
   при `knownLeaderCommit >= 0 && lastApplied >= knownLeaderCommit` (изоляция/выборы не скрывают
@@ -246,7 +246,7 @@ state machine с KV-конкретизацией, репликацией/ком�
   `ApplyTimeoutException` -> `503 apply_timeout`.
 - Результат apply для CAS: `CasResult` (`NOT_FOUND` -> `KeyNotFoundException`, `MISMATCH` ->
   `PreconditionFailedException("mismatch")`), для lock/release — `LeaseResult` -> `412` с кодом
-  статуса (`lease_held`, `owner_retired`, `lease_changed`).
+  статуса (`lease_held`, `owner_retired`).
 - `GET /query` и `GET /log` не пересылаются и не удерживают `nodeLock`; лог читается из immutable
   `RaftState.logSnapshot()`, фильтруя `UserCommand` с payload `PutCommand` и `index <= lastApplied`.
 

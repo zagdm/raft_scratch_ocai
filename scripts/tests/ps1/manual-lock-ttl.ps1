@@ -153,7 +153,7 @@ $allOk = (Expect "status 200 acquired by o2" ($r.status -eq 200) ("status=$($r.s
 
 Write-Step "8. POST /release by old owner after new owner acquired"
 $r = Invoke-Json 'POST' "$base/release" '{"key":"ttl-res","owner_id":"o1"}'
-$allOk = (Expect "status 412 lease_changed" ($r.status -eq 412 -and $r.body.error -eq 'lease_changed') ("status=$($r.status) body=$($r.text)")) -and $allOk
+$allOk = (Expect "status 412 owner_retired" ($r.status -eq 412 -and $r.body.error -eq 'owner_retired') ("status=$($r.status) body=$($r.text)")) -and $allOk
 
 Write-Step "9. POST /release by new owner"
 $r = Invoke-Json 'POST' "$base/release" '{"key":"ttl-res","owner_id":"o2"}'

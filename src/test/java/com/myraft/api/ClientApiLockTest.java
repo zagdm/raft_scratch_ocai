@@ -157,7 +157,7 @@ class ClientApiLockTest {
             assertApiError(mutate(cluster, newLeader, lockReq(newLeader, "k-exp", "o1", 30)), 412, "owner_retired", null);
             assertApiError(mutate(cluster, newLeader, releaseReq(newLeader, "k-exp", "o1")), 412, "owner_retired", null);
             assertStatus(mutate(cluster, newLeader, lockReq(newLeader, "k-exp", "o2", 30)), 200);
-            assertApiError(mutate(cluster, newLeader, releaseReq(newLeader, "k-exp", "o1")), 412, "lease_changed", null);
+            assertApiError(mutate(cluster, newLeader, releaseReq(newLeader, "k-exp", "o1")), 412, "owner_retired", null);
 
             // B. Активна после failover: чужой не берёт, owner может renew/release.
             assertApiError(mutate(cluster, newLeader, lockReq(newLeader, "k-alive", "o3", 30)), 412, "lease_held", null);

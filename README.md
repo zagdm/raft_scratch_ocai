@@ -165,7 +165,7 @@ Content-Type: application/json
 
 - `200 {"leader_log_index": <index>}` — аренда освобождена.
 - `412 {"error":"owner_retired"}` — действующей аренды этого владельца нет.
-- `412 {"error":"lease_changed"}` — аренда уже принадлежит другому владельцу/изменилась.
+- `412 {"error":"owner_retired"}` — нет действующей аренды этого владельца (чужой, истёкший или освобождённый токен).
 
 ### Примеры через curl (cmd.exe)
 
@@ -298,7 +298,11 @@ scripts\tests\adhoc.cmd -h
 - Логи только в консоль: для `com.myraft` используется отдельный Raft-appender с MDC `[nodeId/term/role]`, для Spring/Tomcat — обычный appender без MDC
 - `start-cluster.cmd` вызывает `start-node.cmd` в цикле
 - Через флаг `--jvm` можно передавать любые JVM-параметры в запуск
-- Таймауты (`application.yml`): heartbeat — 200 мс, election — 750–1050 мс, Raft RPC connect/read — 1000/10000 мс (большие значения лога и fsync), ожидание apply — 5000 мс, ожидание readiness чтения — 10000 мс
+- Таймауты (`application.yml`): heartbeat — 200 мс, election — 2500–3500 мс, Raft RPC connect/read — 1000/10000 мс (большие значения лога и fsync), ожидание apply — 10000 мс, ожидание readiness чтения — 10000 мс
 - Репликация (`application.yml`): не более `raft.replication-batch-size: 500` записей лога в одном `AppendEntries`/heartbeat; остаток догоняется следующими раундами
 - Персистятся `currentTerm`, `votedFor` и лог (`formatVersion=2`); `role`, `leaderId`, `commitIndex`, `lastApplied`, `nextIndex`/`matchIndex` — volatile и пересчитываются после рестарта
 - Снапшоты, pre-vote и динамическая конфигурация кластера не реализованы
+
+java -Dserver.address=10.92.108.62 -Dserver.port=8001 -Draft.node-id=8001 -Draft.storage-path=data\node-8001.json -Dcluster.peers=http://10.92.108.104:23012,http://10.92.108.104:23013 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar
+java -Dserver.address=10.92.108.62 -Dserver.port=8002 -Draft.node-id=8002 -Draft.storage-path=data\node-8002.json -Dcluster.peers=http://10.92.108.104:23021,http://10.92.108.104:23023 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar
+java -Dserver.address=10.92.108.62 -Dserver.port=8003 -Draft.node-id=8003 -Draft.storage-path=data\node-8003.json -Dcluster.peers=http://10.92.108.104:23031,http://10.92.108.104:23032 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar

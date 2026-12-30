@@ -56,11 +56,10 @@ public class RaftRpcClient {
     public CompletableFuture<AppendEntriesResponse> appendEntries(String peer, AppendEntriesRequest request) {
         String url = peer + "/raft/appendEntries";
         int entriesCount = request.getEntries() == null ? 0 : request.getEntries().size();
-        // Пустые heartbeats не блокируются: они нужны, чтобы сбросить election timer
-        // фолловеров, пока крупный батч ещё реплицируется/fsync-ится.
+        // Не более одного непустого AppendEntries на пира в полёте; пустые heartbeats
+        // не ограничиваются, чтобы сбрасывать election timer во время fsync большого батча.
         boolean trackInFlight = entriesCount > 0;
         if (trackInFlight && !appendEntriesInFlight.add(peer)) {
-            // Предыдущий (возможно, крупный) батч ещё не вернулся: не копим дубликаты.
             return CompletableFuture.completedFuture(null);
         }
         Map<String, String> mdc = MDC.getCopyOfContextMap();
@@ -92,6 +91,10 @@ public class RaftRpcClient {
             }
             throw e;
         }
+    }
+
+    public boolean hasInFlightAppendEntries(String peer) {
+        return appendEntriesInFlight.contains(peer);
     }
 
     public java.util.List<String> getPeers() {
