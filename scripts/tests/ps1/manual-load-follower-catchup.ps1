@@ -8,7 +8,7 @@ param(
 
 if ($Help) {
   Write-Host "manual-load-follower-catchup.ps1 - self-contained live cluster test (starts/stops nodes)."
-  Write-Host "Stops a follower, writes k1..kN to leader (committed by quorum), restarts follower, polls /status,/log until catch-up, verifies final state."
+  Write-Host "Stops a follower, writes k1..kN to leader (committed by quorum), restarts follower, polls /status,/log until catch-up, verifies final state via /log and /query."
   Write-Host ""
   Write-Host "Params:"
   Write-Host "  -BasePort <int>          Base HTTP port (default: 18080; uses BasePort..BasePort+2)"

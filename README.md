@@ -7,7 +7,7 @@
 - **Leader Election** — автоматический выбор лидера, NoOp нового терма после избрания
 - **Репликация лога** — `AppendEntries` с проверкой `prevLog*`, откатом `nextIndex` при конфликте и коммитом по большинству
 - **State machine** — применение закоммиченных команд к KV (`PUT`, `CAS`, `LOCK`, `RELEASE`)
-- **Клиентский API** по `docs/openapi_lock.json` — `/query`, `/cas`, `/lock`, `/release`, `/log`: запись с ожиданием apply на лидере, `307` redirect с фолловера, CAS и lease-блокировки с TTL
+- **Клиентский API** по `docs/openapi_bench_v2.json` — `/query`, `/cas`, `/lock`, `/release`, `/log`: запись с ожиданием apply на лидере, `307` redirect с фолловера, CAS и lease-блокировки с TTL
 - **Raft-level REST API** — `GET /status`; `POST /raft/log`, `GET /raft/log` над сырыми payload-ами
 - **Персистентность** — `currentTerm`, `votedFor` и лог в файле (`formatVersion=2`) или in-memory
 - **Windows-скрипты** — запуск/остановка/сборка кластера, ручные live-сценарии и ad-hoc проверки
@@ -91,7 +91,7 @@ GET http://localhost:8080/status
 
 ## Клиентский API хэш-таблицы и блокировок
 
-Реализует контракт `docs/openapi_lock.json`. Запись/CAS/lock/release принимает только лидер и отвечает после коммита и применения команды к state machine. Не-лидер отвечает `307 Temporary Redirect` с `Location` на тот же путь лидера (механизм HTTP-forwarding в коде сохранён, но клиентским API не используется). Для multi-device развёртывания базовые URL узлов можно задать через `cluster.node-urls.<nodeId>=http://host:port`; без этого используется локальное соглашение `node-N -> localhost:(basePort + N - 1)`. `server.address` остаётся bind-адресом (`0.0.0.0`, чтобы слушать нужные интерфейсы), а реальные адреса пиров задаются в `cluster.peers`.
+Реализует контракт `docs/openapi_bench_v2.json`. Запись/CAS/lock/release принимает только лидер и отвечает после коммита и применения команды к state machine. Не-лидер отвечает `307 Temporary Redirect` с `Location` на тот же путь лидера (механизм HTTP-forwarding в коде сохранён, но клиентским API не используется). Для multi-device развёртывания базовые URL узлов можно задать через `cluster.node-urls.<nodeId>=http://host:port`; без этого используется локальное соглашение `node-N -> localhost:(basePort + N - 1)`. `server.address` остаётся bind-адресом (`0.0.0.0`, чтобы слушать нужные интерфейсы), а реальные адреса пиров задаются в `cluster.peers`.
 
 Общие ошибки записи: `409 {"error":"entry_lost"}` — узел потерял лидерство/начал выборы во время ожидания apply (результат не подтверждён); `503 {"error":"apply_timeout"}` — за отведённое время применение не подтверждено (исход неизвестен); `503 {"error":"leader_unknown"}` — лидер неизвестен; для `/lock` и `/release` также `503 {"error":"leader_not_ready"}` — лидер ещё не подтвердил запись текущего терма. Ошибки валидации — FastAPI `422 HTTPValidationError` (`detail[]`).
 
@@ -276,7 +276,7 @@ curl -i -sS -X POST http://localhost:18080/raft/log -H "Content-Type: applicatio
 ## Тесты
 
 ```bash
-mvn test    # 94 теста в 23 классах, BUILD SUCCESS
+mvn test    # 97 тестов в 24 классах, BUILD SUCCESS
 ```
 
 Maven-тесты не запускают `.cmd`-скрипты и JAR; один smoke-тест поднимает три Spring Boot-контекста на случайных портах, остальные работают in-memory. Подробности о покрытии — в `docs/TEST-CONTEXT.md`.

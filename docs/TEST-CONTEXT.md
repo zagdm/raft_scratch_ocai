@@ -57,14 +57,15 @@ Maven в PATH отсутствует; на этой машине использ�
 | `raft.model.RaftLogTest` | 5 | пустой лог, неизменяемость append, truncate, сравнение «свежести» по §5.4.1, отказ от несплошных индексов |
 | `raft.model.RaftCommandJsonTest` | 6 | JSON round-trip конверта `USER`/`NOOP` и команд KV (`PUT`/`CAS`), отказ неизвестных типов и старого формата этапа 1 |
 | `raft.fsm.kv.KvStateMachineTest` | 8 | PUT/GET и `previousValue`, все JSON-типы, `null` → `NullNode`, детерминизм, CAS (`ok/not_found/mismatch`, `null`-семантика), lease lock/release (acquire/renew/release/lease_held/owner_retired, expiry), отказ неизвестной команды |
-| `raft.rpc.RaftRpcOutcomeTest` | 5 | классификация всех событий `RequestVote`/`AppendEntries`, ответ из снапшота, повторный голос и сброс таймера через узел |
+| `raft.rpc.RaftRpcOutcomeTest` | 6 | классификация всех событий `RequestVote`/`AppendEntries`, ответ из снапшота, повторный голос и сброс таймера через узел, отсутствие сброса election timer при `REJECTED_LOG_NOT_UP_TO_DATE` с более высоким term (anti-livelock) |
+| `raft.rpc.RaftRpcClientTest` | 2 | single-flight только для непустых `AppendEntries` (параллельные пустые heartbeats не блокируются, но лимитированы), освобождение пермита/слота по завершении |
 | `raft.rpc.RaftRpcServiceAtomicityTest` | 3 | параллельные голоса: один голос в терме, отсутствие отката терма, устаревший `AppendEntries` не меняет голос |
 | `raft.rpc.RaftVoteFreshnessTest` | 5 | правило свежести лога при голосовании, step-down без выдачи голоса, префильтр сервиса |
 | `raft.rpc.dto.RaftDtoJsonTest` | 3 | JSON RPC-DTO: метаданные лога в `RequestVote`, записи и `leaderCommit` в `AppendEntries`, `lastIndex`/конфликт-поля в ответе |
 | `raft.storage.FileRaftStorageTest` | 5 | запись/чтение файла, перезапись, лог вместе с term/vote, fail-fast на отсутствии/старом/неизвестном `formatVersion` |
 | `raft.storage.FileRaftStorageRestartTest` | 1 | рестарт: term/vote/лог и `formatVersion=2` восстанавливаются, `commitIndex`/`lastApplied`/роль/`leaderId` сбрасываются |
 
-Итого 94 теста в 23 классах. Отказоустойчивость и REST API покрываются тестами
+Итого 97 тестов в 24 классах. Отказоустойчивость и REST API покрываются тестами
 `RaftReplicationTest`, `FileRaftStorageRestartTest`, `RawRaftLogApiTest`, `ClientApi*Test`,
 `LargeValueSmokeTest` и `LeaderRequestForwarderTest`.
 

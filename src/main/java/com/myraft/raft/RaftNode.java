@@ -869,15 +869,19 @@ public class RaftNode {
                         targets.get(0).leaderCommit(), lastLogIndex);
             }
             for (ReplicationTarget target : targets) {
-                // Не более одного AppendEntries в полёте на пира гарантирует RaftRpcClient
-                // (иначе вернёт completedFuture(null) и callback не вызовется с ответом).
-                // В req и в handleAppendEntriesResponse передаём один и тот же target.entries(),
-                // чтобы matchIndex/nextIndex продвигались только по реально отправленному батчу.
+                // Пока непустой батч летит на пира, шлём пустые heartbeat'ы (сбрасывают election
+                // timer фолловера), но не дублируем сам батч. В req и в handleAppendEntriesResponse
+                // передаём один и тот же реально отправленный список entries: heartbeat-ответ
+                // не должен двигать nextIndex по записям летящего батча.
+                List<LogEntry> entries = rpcClient.hasInFlightAppendEntries(target.peer())
+                        ? List.of() : target.entries();
                 AppendEntriesRequest req = new AppendEntriesRequest(target.term(), raftProperties.getNodeId(),
-                        target.prevLogIndex(), target.prevLogTerm(), target.entries(), target.leaderCommit());
+                        target.prevLogIndex(), target.prevLogTerm(), entries, target.leaderCommit());
+                ReplicationTarget sent = new ReplicationTarget(target.peer(), target.term(),
+                        target.prevLogIndex(), target.prevLogTerm(), entries, target.leaderCommit());
                 rpcClient.appendEntries(target.peer(), req).thenAccept(resp -> {
                     if (resp != null) {
-                        handleAppendEntriesResponse(target, resp);
+                        handleAppendEntriesResponse(sent, resp);
                     }
                 });
             }

@@ -213,6 +213,35 @@ class RaftRpcOutcomeTest {
         assertEquals(2, timer.resets(), "rejected vote must not reset timer");
     }
 
+    /**
+     * Защита от livelock при partial heal: кандидат с более высоким term, но устаревшим
+     * логом, НЕ должен сбрасывать election timer (голос не выдан, §5.2). Узел при этом
+     * шагает вниз по term/role (§5.1).
+     */
+    @Test
+    void staleLogHigherTermDoesNotResetElectionTimer() {
+        RaftState state = new RaftState(new InMemoryRaftStorage());
+        state.updateTermAndVote(1, "old-leader");
+        state.appendLogEntry(new com.myraft.raft.model.LogEntry(1, 1,
+                new com.myraft.raft.model.UserCommand(
+                        new com.myraft.raft.fsm.kv.PutCommand("k", new com.fasterxml.jackson.databind.node.TextNode("v")))));
+
+        RaftProperties config = props("node-1");
+        CountingElectionTimer timer = new CountingElectionTimer(config);
+        RaftNode node = new RaftNode(state, config,
+                new RaftRpcClient(new RestTemplate(), new ClusterProperties()), timer, new KvStateMachine());
+        RaftRpcService service = newService(node, state, config);
+        int resetsBefore = timer.resets();
+
+        RequestVoteResponse resp = service.handleRequestVote(new RequestVoteRequest(2, "stale-cand", 0, 0));
+
+        assertFalse(resp.isVoteGranted(), "stale log must not get vote");
+        assertEquals(2, resp.getTerm());
+        assertEquals(NodeRole.FOLLOWER, state.getRole(), "node must step down on higher term");
+        assertNull(state.getVotedFor(), "vote must not be granted to stale candidate");
+        assertEquals(resetsBefore, timer.resets(), "election timer must NOT be reset when vote is rejected for stale log");
+    }
+
     /** Отклонённый запрос не должен менять состояние: before и after — один снапшот. */
     private static void assertSameTransition(AppendEntriesOutcome outcome) {
         assertSame(outcome.state().before(), outcome.state().after());

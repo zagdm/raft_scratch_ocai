@@ -149,12 +149,12 @@ $r = Invoke-Json 'POST' "http://localhost:$leaderPort/query" '{"key":"x","value"
 $allOk = (Expect "status 503" ($r.status -eq 503) ("status=$($r.status) body=$($r.text)")) -and $allOk
 $allOk = (Expect "error apply_timeout (outcome unknown, not committed)" ($r.body.error -eq 'apply_timeout') ("body=$($r.text)")) -and $allOk
 
-Write-Step "A3. GET /log on leader must not show uncommitted value"
+Write-Step "A3. GET /query on leader must not return uncommitted/applied value"
+$read = Invoke-Json 'GET' "http://localhost:$leaderPort/query?key=x" $null 10
+$allOk = (Expect "uncommitted value not applied/readable as committed state (404 or not 100)" ($read.status -eq 404 -or ($read.status -eq 200 -and $read.body.value -ne 100)) ("status=$($read.status) body=$($read.text)")) -and $allOk
 $log = Invoke-Json 'GET' "http://localhost:$leaderPort/log" $null 10
-$has100 = $false
-if ($log.ok -and $log.body) { foreach ($e in $log.body) { if ($e.value -eq 100) { $has100 = $true } } }
-$allOk = (Expect "uncommitted value not in applied client log" (-not $has100) $log.text) -and $allOk
-Info "Note: the leader may still keep the entry in its Raft log; apply_timeout means outcome unknown."
+Info "leader /log after apply_timeout (may include local uncommitted entry per v2 contract): $($log.text)"
+Info "Note: apply_timeout means outcome unknown; entry may exist in local Raft log but must not be applied without quorum." 
 
 # ===============================================
 # Phase B: follower restart catches up, no stale

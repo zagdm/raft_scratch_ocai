@@ -30,7 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * Клиентский REST API хэш-таблицы (контракт {@code docs/openapi_lock.json}, endpoints /query).
+ * Клиентский REST API (контракт {@code docs/openapi_bench_v2.json}: /query, /cas, /lock, /release, /log).
  * <p>
  * Старый Raft-level API ({@code /raft/log}) остаётся отдельным и не меняется.
  */

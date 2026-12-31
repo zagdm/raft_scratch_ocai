@@ -25,13 +25,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class RaftRpcClient {
     private static final Logger log = LoggerFactory.getLogger(RaftRpcClient.class);
     private static final AtomicInteger RPC_THREAD_SEQ = new AtomicInteger();
+    /**
+     * Максимум пустых heartbeats в полёте на одного пира: с одной стороны они идут поверх
+     * долго реплицирующегося крупного батча и сбрасывают election timer фолловера (с запасом
+     * по параллелизму на случай RTT с сетевой задержкой), с другой — на изолированном пире
+     * не копится неограниченная очередь и потоки.
+     */
+    private static final int MAX_EMPTY_HEARTBEATS_IN_FLIGHT_PER_PEER = 3;
     private final RestTemplate restTemplate;
     private final ClusterProperties clusterProperties;
-    /**
-     * Не более одного AppendEntries (включая пустые heartbeats) в полёте на пира:
-     * изолированный/зависший пир занимает максимум один RPC-поток и не копит очередь запросов.
-     */
+    /** Не более одного непустого AppendEntries в полёте на пира. */
     private final Set<String> appendEntriesInFlight = ConcurrentHashMap.newKeySet();
+    /** Счётчик пустых heartbeats в полёте по каждому пиру (лимит выше). */
+    private final Map<String, AtomicInteger> emptyHeartbeatsInFlight = new ConcurrentHashMap<>();
     /**
      * Блокирующие HTTP RPC выполняются в отдельном пуле, а не в ForkJoinPool.commonPool():
      * зависшие вызовы к изолированному пиру не должны блокировать потоки общего пула,
@@ -74,9 +80,20 @@ public class RaftRpcClient {
     public CompletableFuture<AppendEntriesResponse> appendEntries(String peer, AppendEntriesRequest request) {
         String url = peer + "/raft/appendEntries";
         int entriesCount = request.getEntries() == null ? 0 : request.getEntries().size();
-        if (!appendEntriesInFlight.add(peer)) {
-            return CompletableFuture.completedFuture(null);
+        boolean nonEmptyBatch = entriesCount > 0;
+        AtomicInteger heartbeatCounter = null;
+        if (nonEmptyBatch) {
+            if (!appendEntriesInFlight.add(peer)) {
+                return CompletableFuture.completedFuture(null);
+            }
+        } else {
+            heartbeatCounter = emptyHeartbeatsInFlight.computeIfAbsent(peer, k -> new AtomicInteger());
+            if (heartbeatCounter.incrementAndGet() > MAX_EMPTY_HEARTBEATS_IN_FLIGHT_PER_PEER) {
+                heartbeatCounter.decrementAndGet();
+                return CompletableFuture.completedFuture(null);
+            }
         }
+        final AtomicInteger permits = heartbeatCounter;
         Map<String, String> mdc = MDC.getCopyOfContextMap();
         try {
             return CompletableFuture.supplyAsync(() -> {
@@ -94,14 +111,26 @@ public class RaftRpcClient {
                     log.trace("heartbeat failed {}: {}", peer, e.getMessage());
                     return null;
                 } finally {
-                    appendEntriesInFlight.remove(peer);
+                    if (nonEmptyBatch) {
+                        appendEntriesInFlight.remove(peer);
+                    } else if (permits != null) {
+                        permits.decrementAndGet();
+                    }
                     MDC.clear();
                 }
             }, rpcExecutor);
         } catch (RuntimeException e) {
-            appendEntriesInFlight.remove(peer);
+            if (nonEmptyBatch) {
+                appendEntriesInFlight.remove(peer);
+            } else if (permits != null) {
+                permits.decrementAndGet();
+            }
             throw e;
         }
+    }
+
+    public boolean hasInFlightAppendEntries(String peer) {
+        return appendEntriesInFlight.contains(peer);
     }
 
     @PreDestroy
