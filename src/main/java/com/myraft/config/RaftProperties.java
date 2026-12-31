@@ -2,6 +2,9 @@ package com.myraft.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 @ConfigurationProperties(prefix = "raft")
 public class RaftProperties {
     private String nodeId = "node-1";
@@ -10,7 +13,7 @@ public class RaftProperties {
     private int heartbeatIntervalMs = 50;
     /** Максимум записей лога в одном AppendEntries/heartbeat (>=1). */
     private int replicationBatchSize = 500;
-    private String storagePath = "data/raft-state.json";
+    private Storage storage = new Storage();
 
     public String getNodeId() {
         return nodeId;
@@ -20,12 +23,12 @@ public class RaftProperties {
         this.nodeId = nodeId;
     }
 
-    public String getStoragePath() {
-        return storagePath;
+    public Storage getStorage() {
+        return storage;
     }
 
-    public void setStoragePath(String storagePath) {
-        this.storagePath = storagePath;
+    public void setStorage(Storage storage) {
+        this.storage = storage;
     }
 
     public int getElectionTimeoutMinMs() {
@@ -58,5 +61,31 @@ public class RaftProperties {
 
     public void setReplicationBatchSize(int replicationBatchSize) {
         this.replicationBatchSize = replicationBatchSize;
+    }
+
+    public static class Storage {
+        /** Provider key: e.g. "memory", "file". */
+        private String type = "memory";
+        /**
+         * Provider-specific configuration (interpreted by the selected storage backend).
+         * Keep secrets out of logs/process args; prefer environment variables.
+         */
+        private Map<String, String> conf = new LinkedHashMap<>();
+
+        public String getType() {
+            return type;
+        }
+
+        public void setType(String type) {
+            this.type = type;
+        }
+
+        public Map<String, String> getConf() {
+            return conf;
+        }
+
+        public void setConf(Map<String, String> conf) {
+            this.conf = conf == null ? new LinkedHashMap<>() : new LinkedHashMap<>(conf);
+        }
     }
 }

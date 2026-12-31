@@ -34,7 +34,7 @@ if ($storagePathForJvm.StartsWith($repoPrefix, [System.StringComparison]::Ordina
   $storagePathForJvm = $storagePathForJvm.Substring($repoPrefix.Length)
 }
 $storagePathForJvm = $storagePathForJvm -replace '\\','/'
-$jvm = "-Draft.storage.type=file -Draft.storage-path=$storagePathForJvm"
+$jvm = "-Draft.storage.type=file -Draft.storage.conf.path=$storagePathForJvm"
 
 function Write-Step($msg) { Write-Host "`n== $msg ==" -ForegroundColor Cyan }
 function Info($msg) { Write-Host "  $msg" -ForegroundColor DarkGray }

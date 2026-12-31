@@ -1,10 +1,8 @@
 package com.myraft.raft.storage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.myraft.config.RaftProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -22,16 +20,14 @@ import java.nio.file.StandardOpenOption;
  * Запись идёт во временный файл в том же каталоге, затем {@code fsync} и атомарный
  * {@code rename}. Это защищает от частично записанного файла при падении процесса.
  */
-@Component
-@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "raft.storage.type", havingValue = "file")
 public class FileRaftStorage implements RaftStorage {
     private static final Logger log = LoggerFactory.getLogger(FileRaftStorage.class);
 
     private final Path file;
     private final ObjectMapper objectMapper;
 
-    public FileRaftStorage(RaftProperties raftProperties, ObjectMapper objectMapper) {
-        this.file = Path.of(raftProperties.getStoragePath());
+    public FileRaftStorage(Path file, ObjectMapper objectMapper) {
+        this.file = file;
         this.objectMapper = objectMapper;
     }
 

@@ -67,7 +67,7 @@ scripts\runtime\build-jar.cmd
 scripts\runtime\start-cluster.cmd 3 18080 --jvm "-Draft.storage.type=file"
 ```
 
-Путь задаётся через `-Draft.storage-path=...` (в `application.yml` по умолчанию `data/raft-state.json`; runtime-скрипты передают `data/node-N.json`). `FileRaftStorage` создаёт родительский каталог при первой записи; в in-memory режиме `data` не создаётся.
+Конфигурация хранилища: `raft.storage.type` (`memory` по умолчанию, `file`) и provider-specific `raft.storage.conf.*` (для file — `raft.storage.conf.path`, напр. `data/node-N.json`). Runtime-скрипты передают `-Draft.storage.type=file -Draft.storage.conf.path=data/node-N.json`. `FileRaftStorage` создаёт родительский каталог при первой записи; в in-memory режиме `data` не создаётся.
 
 ## Статус узла
 
@@ -303,6 +303,6 @@ scripts\tests\adhoc.cmd -h
 - Персистятся `currentTerm`, `votedFor` и лог (`formatVersion=2`); `role`, `leaderId`, `commitIndex`, `lastApplied`, `nextIndex`/`matchIndex` — volatile и пересчитываются после рестарта
 - Снапшоты, pre-vote и динамическая конфигурация кластера не реализованы
 
-java -Dserver.address=10.92.108.62 -Dserver.port=8001 -Draft.node-id=8001 -Draft.storage-path=data\node-8001.json -Dcluster.peers=http://10.92.108.104:23012,http://10.92.108.104:23013 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar
-java -Dserver.address=10.92.108.62 -Dserver.port=8002 -Draft.node-id=8002 -Draft.storage-path=data\node-8002.json -Dcluster.peers=http://10.92.108.104:23021,http://10.92.108.104:23023 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar
-java -Dserver.address=10.92.108.62 -Dserver.port=8003 -Draft.node-id=8003 -Draft.storage-path=data\node-8003.json -Dcluster.peers=http://10.92.108.104:23031,http://10.92.108.104:23032 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar
+java -Dserver.address=10.92.108.62 -Dserver.port=8001 -Draft.node-id=8001 -Draft.storage.type=file -Draft.storage.conf.path=data\node-8001.json -Dcluster.peers=http://10.92.108.104:23012,http://10.92.108.104:23013 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar
+java -Dserver.address=10.92.108.62 -Dserver.port=8002 -Draft.node-id=8002 -Draft.storage.type=file -Draft.storage.conf.path=data\node-8002.json -Dcluster.peers=http://10.92.108.104:23021,http://10.92.108.104:23023 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar
+java -Dserver.address=10.92.108.62 -Dserver.port=8003 -Draft.node-id=8003 -Draft.storage.type=file -Draft.storage.conf.path=data\node-8003.json -Dcluster.peers=http://10.92.108.104:23031,http://10.92.108.104:23032 -Dcluster.node-urls.8001=http://10.92.108.62:8001 -Dcluster.node-urls.8002=http://10.92.108.62:8002 -Dcluster.node-urls.8003=http://10.92.108.62:8003 -XX:TieredStopAtLevel=1 -jar target\my-raft-0.0.1-SNAPSHOT.jar

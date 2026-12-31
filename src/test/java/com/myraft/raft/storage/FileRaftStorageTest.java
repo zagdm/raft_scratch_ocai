@@ -2,7 +2,6 @@ package com.myraft.raft.storage;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.TextNode;
-import com.myraft.config.RaftProperties;
 import com.myraft.raft.fsm.kv.KvCommandsModule;
 import com.myraft.raft.fsm.kv.PutCommand;
 import com.myraft.raft.model.LogEntry;
@@ -26,9 +25,7 @@ class FileRaftStorageTest {
     }
 
     private static FileRaftStorage storage(Path file) {
-        RaftProperties props = new RaftProperties();
-        props.setStoragePath(file.toString());
-        return new FileRaftStorage(props, mapper());
+        return new FileRaftStorage(file, mapper());
     }
 
     @Test

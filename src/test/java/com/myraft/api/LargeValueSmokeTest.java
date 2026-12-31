@@ -48,7 +48,7 @@ class LargeValueSmokeTest {
                         "--server.port=" + ports[i],
                         "--raft.node-id=" + id,
                         "--raft.storage.type=file",
-                        "--raft.storage-path=" + dir.resolve(id + ".json")));
+                        "--raft.storage.conf.path=" + dir.resolve(id + ".json")));
                 args.add("--cluster.peers=" + String.join(",", peers));
                 for (int j = 0; j < 3; j++) {
                     args.add("--cluster.node-urls.node-" + (j + 1) + "=http://127.0.0.1:" + ports[j]);

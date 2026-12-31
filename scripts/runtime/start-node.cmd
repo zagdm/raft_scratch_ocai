@@ -205,8 +205,8 @@ if defined ADDR set "ADDR_ARG= -Dserver.address=%ADDR%"
 
 if not defined DRY_RUN goto :do_start
 echo Command:
-if defined PEERS echo   "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE% -Dcluster.peers=%PEERS%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
-if not defined PEERS echo   "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
+if defined PEERS echo   "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage.conf.path=%STATE% -Dcluster.peers=%PEERS%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
+if not defined PEERS echo   "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage.conf.path=%STATE%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
 echo Dry run: node was not started.
 popd >nul
 exit /b 0
@@ -214,10 +214,11 @@ exit /b 0
 :do_start
 rem Do not create DATA_DIR here: in-memory mode needs no files/directory.
 rem FileRaftStorage creates the parent directory itself on first persist (file mode only).
+rem Storage defaults to in-memory (raft.storage.type=memory). Pass conf.path so --jvm "-Draft.storage.type=file" works.
 if defined PEERS (
-  start "raft-node-%NODE%" "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE% -Dcluster.peers=%PEERS%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
+  start "raft-node-%NODE%" "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage.conf.path=%STATE% -Dcluster.peers=%PEERS%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
 ) else (
-  start "raft-node-%NODE%" "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage-path=%STATE%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
+  start "raft-node-%NODE%" "%JAVA_BIN%"%ADDR_ARG% -Dserver.port=%PORT% -Draft.node-id=node-%NODE% -Draft.storage.conf.path=%STATE%%NODE_URLS% %JVM_DEFAULT%%JVM_EXTRA% -jar "%JAR%"
 )
 
 echo Status: curl http://%URL_HOST%:%PORT%/status

@@ -20,7 +20,12 @@ raft:
   heartbeat-interval-ms: 200
   # Максимум записей лога в одном AppendEntries/heartbeat.
   replication-batch-size: 500
-  storage-path: data/raft-state.json
+  storage:
+    type: memory
+    conf: {}
+    # type: file
+    # conf:
+    #   path: data/raft-state.json
   # Таймауты межузловых HTTP RPC: большие значения и fsync лога могут занимать секунды.
   rpc:
     connect-timeout-ms: 1000
