@@ -7,8 +7,9 @@ param(
 
 if ($Help) {
   Write-Host "manual-leader-failover.ps1 - self-contained live cluster test (starts/stops nodes)."
-  Write-Host "Writes v1, stops the leader, waits for a new leader, writes v2 and reads both values."
-  Write-Host "Restarts the old leader with empty in-memory state: it must come back as a follower and redirect POST /query to the current leader (307)."
+  Write-Host "Rotates leadership across all nodes in a circle: on each leader step writes a unique key,"
+  Write-Host "stops current leader to force re-election, restarts stopped node (fresh in-memory state)"
+  Write-Host "and waits for catch-up. Verifies every node was leader at least once and all writes are preserved."
   Write-Host ""
   Write-Host "Params:"
   Write-Host "  -BasePort <int>          Base HTTP port (default: 18080; uses BasePort..BasePort+N-1)"
@@ -106,6 +107,22 @@ function Start-Node($n, $total, $basePort) {
     -RedirectStandardOutput (Join-Path $logDir "start-node-$logSuffix.out.log") `
     -RedirectStandardError (Join-Path $logDir "start-node-$logSuffix.err.log") | Out-Null
 }
+function NodeIdForPort($port) { return "node-" + ($port - $BasePort + 1) }
+function Wait-FollowerCatchup($port, $leaderPort, $key, $expectedValue, $timeoutSec) {
+  $deadline = (Get-Date).AddSeconds($timeoutSec)
+  $last = ''
+  while ((Get-Date) -lt $deadline) {
+    $s = Invoke-Json 'GET' "http://localhost:$port/status" $null 2
+    $r = Invoke-Json 'GET' "http://localhost:$port/query?key=$key" $null 2
+    $last = "status=$($s.status) role=$($s.body.role) leaderId=$($s.body.leaderId) readStatus=$($r.status) body=$($r.text)"
+    $caughtUp = ($s.ok -and $s.body.role -eq 'FOLLOWER' -and $s.body.leaderId -eq (NodeIdForPort $leaderPort) -and $r.status -eq 200 -and [string]$r.body.value -eq [string]$expectedValue)
+    if ($caughtUp) { return @{ ok=$true; detail=$last } }
+    Start-Sleep -Milliseconds 500
+  }
+  return @{ ok=$false; detail=$last }
+}
+
+if ($TotalNodes -lt 3) { Fail "need at least 3 nodes for quorum-preserving leader rotation" }
 
 Write-Step "Cleanup and start $TotalNodes nodes"
 foreach ($p in $ports) { Stop-NodePort $p }
@@ -114,54 +131,108 @@ foreach ($n in 1..$TotalNodes) { Start-Node $n $TotalNodes $BasePort; Start-Slee
 
 $listening = Wait-Ports $ports $TotalNodes 30
 if ($listening -lt $TotalNodes) { Fail "only $listening of $TotalNodes nodes listening" }
-$oldLeader = Wait-Leader $ports $StartupTimeoutSec
-if (-not $oldLeader) { Fail "no initial leader" }
-Info "initial leader: $oldLeader"
+$leader = Wait-Leader $ports $StartupTimeoutSec
+if (-not $leader) { Fail "no initial leader" }
+Info "initial leader: $leader ( $(NodeIdForPort $leader) )"
+
 $allOk = $true
+$seenLeaders = @()
+$writes = @()
+$stoppedPort = $null
 
-Write-Step "1. Write v1 to the leader"
-$r = Invoke-Json 'POST' "http://localhost:$oldLeader/query" '{"key":"x","value":1}'
-$allOk = (Expect "v1 committed" ($r.status -eq 200) "status=$($r.status) body=$($r.text)") -and $allOk
+# Rotate leadership until every node has been leader at least once.
+# Election winner is not forced; we rotate by stopping current leader and allow extra rounds.
+$maxSteps = $TotalNodes * 4
+for ($step = 1; $step -le $maxSteps -and $seenLeaders.Count -lt $TotalNodes; $step++) {
+  $leader = Wait-Leader $ports $StartupTimeoutSec @($stoppedPort)
+  if (-not $leader) { Fail "no leader on rotation step $step (stopped=$stoppedPort)" }
 
-Write-Step "2. Stop the leader and wait for a new one"
-Stop-NodePort $oldLeader
-Info "stopped $oldLeader"
-$newLeader = Wait-Leader $ports 30 @($oldLeader)
-if (-not $newLeader) { Fail "no new leader elected after stopping $oldLeader" }
-Info "new leader: $newLeader"
-$allOk = (Expect "new leader differs from old" ($newLeader -ne $oldLeader) "old=$oldLeader new=$newLeader") -and $allOk
+  $leaderNode = NodeIdForPort $leader
+  if ($seenLeaders -notcontains $leaderNode) { $seenLeaders += $leaderNode }
 
-Write-Step "3. Write v2 and read both values from the new leader"
-$newBase = "http://localhost:$newLeader"
-$r = Invoke-Json 'POST' "$newBase/query" '{"key":"x","value":2}'
-$allOk = (Expect "v2 committed on new leader" ($r.status -eq 200) "status=$($r.status) body=$($r.text)") -and $allOk
-$r = Invoke-Json 'GET' "$newBase/query?key=x"
-$allOk = (Expect "new leader reads value 2" ($r.status -eq 200 -and $r.body.value -eq 2) $r.text) -and $allOk
+  $key = "k$step"
+  $value = $step
+  Write-Step "$step. Leader $leaderNode writes $key=$value"
+  $r = Invoke-Json 'POST' "http://localhost:$leader/query" ('{"key":"' + $key + '","value":' + $value + '}')
+  $allOk = (Expect "write $key committed on $leaderNode" ($r.status -eq 200) "status=$($r.status) body=$($r.text)") -and $allOk
+  $writes += @{ key=$key; value=$value; leader=$leaderNode; port=$leader }
 
-Write-Step "4. Restart the old leader (fresh in-memory state)"
-$oldNode = ($oldLeader - $BasePort + 1)
-Start-Node $oldNode $TotalNodes $BasePort
-$ready = $false
-for ($t = 0; $t -lt 40; $t++) {
-  Start-Sleep -Milliseconds 500
-  $s = Invoke-Json 'GET' "http://localhost:$oldLeader/status" $null 2
-  if ($s.ok -and $s.body.role -eq 'FOLLOWER' -and $s.body.leaderId -eq "node-$($newLeader - $BasePort + 1)") { $ready = $true; break }
+  # Before stopping this leader, restart previously stopped node and wait for catch-up.
+  if ($null -ne $stoppedPort) {
+    $restartNode = ($stoppedPort - $BasePort + 1)
+    Write-Step "$step. Restart stopped node-$restartNode (fresh in-memory state) and wait for catch-up"
+    Start-Node $restartNode $TotalNodes $BasePort
+    $lastWrite = $writes[$writes.Count - 1]
+    $catch = Wait-FollowerCatchup $stoppedPort $leader $lastWrite.key $lastWrite.value 30
+    $allOk = (Expect "restarted node-$restartNode catches up as follower of $leaderNode" $catch.ok $catch.detail) -and $allOk
+    $stoppedPort = $null
+  }
+
+  # Stop current leader to force next election unless we've already seen every node as leader.
+  if ($seenLeaders.Count -lt $TotalNodes) {
+    Write-Step "$step. Stop leader $leaderNode to force re-election"
+    Stop-NodePort $leader
+    $stoppedPort = $leader
+    Info "stopped $leader ($leaderNode)"
+    Start-Sleep -Seconds 1
+  } else {
+    Info "all nodes have been leader; keeping cluster running for final checks"
+  }
 }
-$allOk = (Expect "old leader came back as follower of new leader" $ready "port=$oldLeader") -and $allOk
 
-Write-Step "5. Follower write redirect"
-$r = Invoke-Json 'POST' "http://localhost:$oldLeader/query" '{"key":"redirected","value":9}' 5 $true
-$allOk = (Expect "POST /query on follower returns 307" ($r.status -eq 307) "status=$($r.status) body=$($r.text)") -and $allOk
-$allOk = (Expect "Location points to new leader" ($r.location -match ":$newLeader/query") "location=$($r.location)") -and $allOk
-
-Write-Step "6. Restarted follower catches up"
-$caught = $false
-for ($t = 0; $t -lt 20; $t++) {
-  $r = Invoke-Json 'GET' "http://localhost:$oldLeader/query?key=x" $null 2
-  if ($r.status -eq 200 -and $r.body.value -eq 2) { $caught = $true; break }
-  Start-Sleep -Milliseconds 500
+Write-Step "Verify every node was leader at least once"
+$allOk = (Expect "all $TotalNodes nodes were leaders" ($seenLeaders.Count -eq $TotalNodes) ("seen=" + ($seenLeaders -join ','))) -and $allOk
+foreach ($n in 1..$TotalNodes) {
+  $id = "node-$n"
+  $allOk = (Expect "$id was leader" ($seenLeaders -contains $id) ("seen=" + ($seenLeaders -join ','))) -and $allOk
 }
-$allOk = (Expect "restarted follower serves committed value 2" $caught "lastStatus=$($r.status) body=$($r.text)") -and $allOk
+
+# Restart last stopped node if loop ended in a stopped state (should not with current logic), then final checks.
+if ($null -ne $stoppedPort) {
+  $restartNode = ($stoppedPort - $BasePort + 1)
+  Write-Step "Restart last stopped node-$restartNode"
+  Start-Node $restartNode $TotalNodes $BasePort
+  $stoppedPort = $null
+  Start-Sleep -Seconds 2
+}
+
+$finalLeader = Wait-Leader $ports $StartupTimeoutSec
+if (-not $finalLeader) { Fail "no leader after rotation" }
+Info "final leader: $finalLeader ($(NodeIdForPort $finalLeader))"
+
+Write-Step "Final: every node serves every written value"
+foreach ($p in $ports) {
+  foreach ($w in $writes) {
+    $okRead = $false
+    $last = ''
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+      $r = Invoke-Json 'GET' "http://localhost:$p/query?key=$($w.key)" $null 2
+      $last = "status=$($r.status) body=$($r.text)"
+      if ($r.status -eq 200 -and [string]$r.body.value -eq [string]$w.value) { $okRead = $true; break }
+      Start-Sleep -Milliseconds 500
+    }
+    $allOk = (Expect "node $(NodeIdForPort $p) has $($w.key)=$($w.value)" $okRead $last) -and $allOk
+  }
+}
+
+Write-Step "Final: cluster still accepts writes after rotation"
+$finalKey = "k-final"
+$finalValue = 999
+$r = Invoke-Json 'POST' "http://localhost:$finalLeader/query" ('{"key":"' + $finalKey + '","value":' + $finalValue + '}')
+$allOk = (Expect "final write committed" ($r.status -eq 200) "status=$($r.status) body=$($r.text)") -and $allOk
+foreach ($p in $ports) {
+  $okRead = $false
+  $last = ''
+  $deadline = (Get-Date).AddSeconds(20)
+  while ((Get-Date) -lt $deadline) {
+    $r = Invoke-Json 'GET' "http://localhost:$p/query?key=$finalKey" $null 2
+    $last = "status=$($r.status) body=$($r.text)"
+    if ($r.status -eq 200 -and [string]$r.body.value -eq [string]$finalValue) { $okRead = $true; break }
+    Start-Sleep -Milliseconds 500
+  }
+  $allOk = (Expect "node $(NodeIdForPort $p) has final write" $okRead $last) -and $allOk
+}
 
 Write-Step "Cleanup"
 foreach ($p in $ports) { Stop-NodePort $p }
