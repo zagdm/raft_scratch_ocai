@@ -23,6 +23,9 @@ import com.myraft.raft.rpc.dto.AppendEntriesResponse;
 import com.myraft.raft.rpc.dto.RequestVoteRequest;
 import com.myraft.raft.rpc.dto.RequestVoteResponse;
 import com.myraft.raft.timer.ElectionTimer;
+import com.myraft.raft.timer.RaftScheduler;
+import com.myraft.raft.timer.RaftTask;
+import com.myraft.raft.timer.RealTimeRaftScheduler;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -37,9 +40,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -62,6 +62,8 @@ public class RaftNode {
     private final RaftTransport rpcClient;
     private final ElectionTimer electionTimer;
     private final StateMachine<?> stateMachine;
+    private final RaftScheduler scheduler;
+    private final boolean ownsScheduler;
 
     /** Результаты apply по индексу; ожидающие клиенты снимаются через {@link #awaitApplied}. */
     private final Map<Long, ApplyResult<?>> appliedResults = new HashMap<>();
@@ -96,21 +98,28 @@ public class RaftNode {
     private final Map<String, Long> nextIndex = new HashMap<>();
     private final Map<String, Long> matchIndex = new HashMap<>();
 
-    private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "raft-heartbeat");
-        t.setDaemon(true);
-        return t;
-    });
-
-    private ScheduledFuture<?> heartbeatTask;
+    private RaftTask heartbeatTask;
 
     public RaftNode(RaftState raftState, RaftProperties raftProperties, RaftTransport rpcClient,
                     ElectionTimer electionTimer, StateMachine<?> stateMachine) {
-        this.raftState = raftState;
-        this.raftProperties = raftProperties;
-        this.rpcClient = rpcClient;
-        this.electionTimer = electionTimer;
-        this.stateMachine = stateMachine;
+        this(raftState, raftProperties, rpcClient, electionTimer, stateMachine, new RealTimeRaftScheduler(), true);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RaftNode(RaftState raftState, RaftProperties raftProperties, RaftTransport rpcClient,
+                    ElectionTimer electionTimer, StateMachine<?> stateMachine, RaftScheduler scheduler) {
+        this(raftState, raftProperties, rpcClient, electionTimer, stateMachine, scheduler, false);
+    }
+
+    private RaftNode(RaftState raftState, RaftProperties raftProperties, RaftTransport rpcClient,
+                    ElectionTimer electionTimer, StateMachine<?> stateMachine, RaftScheduler scheduler, boolean ownsScheduler) {
+        this.raftState = Objects.requireNonNull(raftState, "raftState");
+        this.raftProperties = Objects.requireNonNull(raftProperties, "raftProperties");
+        this.rpcClient = Objects.requireNonNull(rpcClient, "rpcClient");
+        this.electionTimer = Objects.requireNonNull(electionTimer, "electionTimer");
+        this.stateMachine = Objects.requireNonNull(stateMachine, "stateMachine");
+        this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+        this.ownsScheduler = ownsScheduler;
     }
 
     @PostConstruct
@@ -807,16 +816,15 @@ public class RaftNode {
 
     private void startHeartbeatsLocked() {
         stopHeartbeatsLocked();
-        long interval = raftProperties.getHeartbeatIntervalMs();
-        heartbeatTask = heartbeatScheduler.scheduleWithFixedDelay(
-                this::sendAppendEntries, 0, interval, TimeUnit.MILLISECONDS);
+        long interval = Math.max(1, raftProperties.getHeartbeatIntervalMs());
+        heartbeatTask = scheduler.scheduleFixedDelay(this::sendAppendEntries, 0, interval);
     }
 
     private void stopHeartbeatsLocked() {
-        ScheduledFuture<?> task = heartbeatTask;
+        RaftTask task = heartbeatTask;
         heartbeatTask = null;
         if (task != null) {
-            task.cancel(false);
+            task.cancel();
         }
     }
 
@@ -1008,10 +1016,20 @@ public class RaftNode {
 
     @PreDestroy
     public void shutdown() {
-        synchronized (nodeLock) {
+        updateMdc();
+        try {
+            synchronized (nodeLock) {
+                stopHeartbeatsLocked();
+            }
             electionTimer.stop();
-            stopHeartbeatsLocked();
-            heartbeatScheduler.shutdownNow();
+            if (ownsScheduler) {
+                scheduler.shutdown();
+            }
+            synchronized (nodeLock) {
+                failPendingAppliesLocked("node stopped");
+            }
+        } finally {
+            clearMdc();
         }
     }
 }

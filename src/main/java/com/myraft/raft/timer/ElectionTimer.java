@@ -5,10 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -16,20 +13,23 @@ import java.util.concurrent.atomic.AtomicLong;
 public class ElectionTimer {
     private static final Logger log = LoggerFactory.getLogger(ElectionTimer.class);
     private final RaftProperties raftProperties;
-    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "raft-election-timer");
-        t.setDaemon(true);
-        return t;
-    });
+    private final RaftScheduler scheduler;
     private final Object lock = new Object();
     private final AtomicLong epoch = new AtomicLong(0);
     private volatile long currentEpoch = -1;
-    private ScheduledFuture<?> scheduledFuture;
+    private RaftTask scheduledTask;
     private volatile Runnable timeoutCallback;
     private final AtomicBoolean running = new AtomicBoolean(false);
 
-    public ElectionTimer(RaftProperties raftProperties) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public ElectionTimer(RaftProperties raftProperties, RaftScheduler scheduler) {
         this.raftProperties = raftProperties;
+        this.scheduler = scheduler;
+    }
+
+    /** Convenience for tests that don't care about scheduler. */
+    public ElectionTimer(RaftProperties raftProperties) {
+        this(raftProperties, new RealTimeRaftScheduler());
     }
 
     public void setTimeoutCallback(Runnable timeoutCallback) {
@@ -59,17 +59,21 @@ public class ElectionTimer {
         long nextEpoch = epoch.incrementAndGet();
         currentEpoch = nextEpoch;
 
-        if (scheduledFuture != null) {
-            scheduledFuture.cancel(false);
+        if (scheduledTask != null) {
+            scheduledTask.cancel();
         }
 
         int min = raftProperties.getElectionTimeoutMinMs();
         int max = raftProperties.getElectionTimeoutMaxMs();
-        int timeout = min + (int) (Math.random() * Math.max(1, max - min + 1));
+        int timeout = nextTimeoutMs(min, max);
         log.trace("election timer reset timeoutMs={} epoch={}", timeout, nextEpoch);
 
         final long scheduledEpoch = nextEpoch;
-        scheduledFuture = scheduler.schedule(() -> onTimeout(scheduledEpoch), timeout, TimeUnit.MILLISECONDS);
+        scheduledTask = scheduler.schedule(() -> onTimeout(scheduledEpoch), timeout);
+    }
+
+    protected int nextTimeoutMs(int min, int max) {
+        return min + ThreadLocalRandom.current().nextInt(Math.max(1, max - min + 1));
     }
 
     private void onTimeout(long scheduledEpoch) {
@@ -92,10 +96,10 @@ public class ElectionTimer {
     public void stop() {
         synchronized (lock) {
             running.set(false);
-            if (scheduledFuture != null && !scheduledFuture.isCancelled()) {
-                scheduledFuture.cancel(false);
+            if (scheduledTask != null && !scheduledTask.isCancelled()) {
+                scheduledTask.cancel();
             }
-            scheduledFuture = null;
+            scheduledTask = null;
             currentEpoch = epoch.incrementAndGet();
         }
     }
