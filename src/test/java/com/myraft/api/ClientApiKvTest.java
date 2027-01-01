@@ -11,7 +11,7 @@ import com.myraft.raft.fsm.kv.KvCommandsModule;
 import com.myraft.raft.fsm.kv.KvStateMachine;
 import com.myraft.raft.model.NodeRole;
 import com.myraft.raft.model.RaftState;
-import com.myraft.raft.rpc.RaftRpcClient;
+import com.myraft.raft.rpc.RaftTransport;
 import com.myraft.raft.rpc.RaftRpcService;
 import com.myraft.raft.rpc.dto.AppendEntriesRequest;
 import com.myraft.raft.rpc.dto.AppendEntriesResponse;
@@ -718,13 +718,14 @@ class ClientApiKvTest {
     }
 
     /** Маршрутизация RPC по nodeId с возможностью simulated offline. */
-    private static final class RoutingClient extends RaftRpcClient {
+    private static final class RoutingClient implements RaftTransport {
         private final Map<String, Node> nodes;
+        private final ClusterProperties peers;
         private final Set<String> offline;
 
         private RoutingClient(Map<String, Node> nodes, ClusterProperties peers, Set<String> offline) {
-            super(new RestTemplate(), peers);
             this.nodes = nodes;
+            this.peers = peers;
             this.offline = offline;
         }
 
@@ -741,5 +742,11 @@ class ClientApiKvTest {
             return CompletableFuture.completedFuture(
                     target == null ? null : target.service.handleAppendEntries(request));
         }
+
+        @Override
+        public boolean hasInFlightAppendEntries(String peer) { return false; }
+
+        @Override
+        public java.util.List<String> getPeers() { return peers.getPeers(); }
     }
 }

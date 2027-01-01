@@ -41,7 +41,7 @@ class RaftVoteFreshnessTest {
     }
 
     private static RaftNode node(RaftState state, RaftProperties props) {
-        return new RaftNode(state, props, new RaftRpcClient(new RestTemplate(), new ClusterProperties()),
+        return new RaftNode(state, props, new BoundedRaftTransport(new HttpPeerRpc(new RestTemplate()), new ClusterProperties()),
                 new ElectionTimer(props), new KvStateMachine());
     }
 

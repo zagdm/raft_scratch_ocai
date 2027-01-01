@@ -39,7 +39,7 @@ class RaftRpcServiceAtomicityTest {
     }
 
     private static RaftRpcService newService(RaftState state, RaftProperties props) {
-        RaftRpcClient client = new RaftRpcClient(new RestTemplate(), new ClusterProperties());
+        BoundedRaftTransport client = new BoundedRaftTransport(new HttpPeerRpc(new RestTemplate()), new ClusterProperties());
         RaftNode node = new RaftNode(state, props, client, new ElectionTimer(props), new KvStateMachine());
         return new RaftRpcService(node, state, props);
     }

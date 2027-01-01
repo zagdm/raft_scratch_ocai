@@ -26,7 +26,7 @@ Maven в PATH отсутствует; на этой машине использ�
   три контекста с файловым хранилищем и реальным HTTP на динамических портах, остальные —
   unit/integration-тесты в памяти.
 - Контроллеры проверяются через `MockMvcBuilders.standaloneSetup(...)` — без HTTP-сервера и портов.
-- Сеть Raft заменяется подклассом `RaftRpcClient`, который вызывает `RaftRpcService` нужного узла
+- Сеть Raft заменяется in-memory `PeerRpc`/`RaftTransport` (в replication-тесте через реальный `BoundedRaftTransport` поверх `RoutingPeerRpc`), который вызывает `RaftRpcService` нужного узла
   напрямую; таймер выборов — ручной (`ElectionTimer` с «выстрелом» из теста). Это убирает
   ожидание реальных election/heartbeat-таймаутов из тестов.
 - Клиентский API проверяется standalone MockMvc-тестами (`ClientApi*Test`) с Mockito-заглушкой forwarder-а и
@@ -58,7 +58,7 @@ Maven в PATH отсутствует; на этой машине использ�
 | `raft.model.RaftCommandJsonTest` | 6 | JSON round-trip конверта `USER`/`NOOP` и команд KV (`PUT`/`CAS`), отказ неизвестных типов и старого формата этапа 1 |
 | `raft.fsm.kv.KvStateMachineTest` | 8 | PUT/GET и `previousValue`, все JSON-типы, `null` → `NullNode`, детерминизм, CAS (`ok/not_found/mismatch`, `null`-семантика), lease lock/release (acquire/renew/release/lease_held/owner_retired, expiry), отказ неизвестной команды |
 | `raft.rpc.RaftRpcOutcomeTest` | 6 | классификация всех событий `RequestVote`/`AppendEntries`, ответ из снапшота, повторный голос и сброс таймера через узел, отсутствие сброса election timer при `REJECTED_LOG_NOT_UP_TO_DATE` с более высоким term (anti-livelock) |
-| `raft.rpc.RaftRpcClientTest` | 2 | single-flight только для непустых `AppendEntries` (параллельные пустые heartbeats не блокируются, но лимитированы), освобождение пермита/слота по завершении |
+| `raft.rpc.BoundedRaftTransportTest` | 2 | single-flight только для непустых `AppendEntries` (параллельные пустые heartbeats не блокируются, но лимитированы), освобождение пермита/слота по завершении |
 | `raft.rpc.RaftRpcServiceAtomicityTest` | 3 | параллельные голоса: один голос в терме, отсутствие отката терма, устаревший `AppendEntries` не меняет голос |
 | `raft.rpc.RaftVoteFreshnessTest` | 5 | правило свежести лога при голосовании, step-down без выдачи голоса, префильтр сервиса |
 | `raft.rpc.dto.RaftDtoJsonTest` | 3 | JSON RPC-DTO: метаданные лога в `RequestVote`, записи и `leaderCommit` в `AppendEntries`, `lastIndex`/конфликт-поля в ответе |

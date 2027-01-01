@@ -11,7 +11,8 @@ import com.myraft.raft.model.LogEntry;
 import com.myraft.raft.model.NoOpCommand;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.UserCommand;
-import com.myraft.raft.rpc.RaftRpcClient;
+import com.myraft.raft.rpc.BoundedRaftTransport;
+import com.myraft.raft.rpc.HttpPeerRpc;
 import com.myraft.raft.rpc.dto.AppendEntriesRequest;
 import com.myraft.raft.storage.InMemoryRaftStorage;
 import com.myraft.raft.timer.ElectionTimer;
@@ -144,7 +145,7 @@ class RaftNodeApplyTest {
         props.setElectionTimeoutMaxMs(10_000);
         props.setHeartbeatIntervalMs(10_000);
         return new RaftNode(state, props,
-                new RaftRpcClient(new RestTemplate(), new ClusterProperties()),
+                new BoundedRaftTransport(new HttpPeerRpc(new RestTemplate()), new ClusterProperties()),
                 new ElectionTimer(props), sm);
     }
 

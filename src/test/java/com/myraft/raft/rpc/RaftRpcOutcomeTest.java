@@ -44,7 +44,7 @@ class RaftRpcOutcomeTest {
     }
 
     private static RaftNode newNode(RaftState state, RaftProperties props) {
-        return new RaftNode(state, props, new RaftRpcClient(new RestTemplate(), new ClusterProperties()),
+        return new RaftNode(state, props, new BoundedRaftTransport(new HttpPeerRpc(new RestTemplate()), new ClusterProperties()),
                 new ElectionTimer(props), new KvStateMachine());
     }
 
@@ -200,7 +200,7 @@ class RaftRpcOutcomeTest {
         RaftProperties config = props("node-1");
         CountingElectionTimer timer = new CountingElectionTimer(config);
         RaftNode node = new RaftNode(state, config,
-                new RaftRpcClient(new RestTemplate(), new ClusterProperties()), timer, new KvStateMachine());
+                new BoundedRaftTransport(new HttpPeerRpc(new RestTemplate()), new ClusterProperties()), timer, new KvStateMachine());
         RaftRpcService service = newService(node, state, config);
 
         assertTrue(service.handleRequestVote(new RequestVoteRequest(5, "cand-a")).isVoteGranted());
@@ -229,7 +229,7 @@ class RaftRpcOutcomeTest {
         RaftProperties config = props("node-1");
         CountingElectionTimer timer = new CountingElectionTimer(config);
         RaftNode node = new RaftNode(state, config,
-                new RaftRpcClient(new RestTemplate(), new ClusterProperties()), timer, new KvStateMachine());
+                new BoundedRaftTransport(new HttpPeerRpc(new RestTemplate()), new ClusterProperties()), timer, new KvStateMachine());
         RaftRpcService service = newService(node, state, config);
         int resetsBefore = timer.resets();
 

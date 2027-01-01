@@ -17,7 +17,7 @@ import com.myraft.raft.model.RequestVoteEvent;
 import com.myraft.raft.model.RequestVoteOutcome;
 import com.myraft.raft.model.StateTransition;
 import com.myraft.raft.model.UserCommand;
-import com.myraft.raft.rpc.RaftRpcClient;
+import com.myraft.raft.rpc.RaftTransport;
 import com.myraft.raft.rpc.dto.AppendEntriesRequest;
 import com.myraft.raft.rpc.dto.AppendEntriesResponse;
 import com.myraft.raft.rpc.dto.RequestVoteRequest;
@@ -59,7 +59,7 @@ public class RaftNode {
     private final Object nodeLock = new Object();
     private final RaftState raftState;
     private final RaftProperties raftProperties;
-    private final RaftRpcClient rpcClient;
+    private final RaftTransport rpcClient;
     private final ElectionTimer electionTimer;
     private final StateMachine<?> stateMachine;
 
@@ -104,7 +104,7 @@ public class RaftNode {
 
     private ScheduledFuture<?> heartbeatTask;
 
-    public RaftNode(RaftState raftState, RaftProperties raftProperties, RaftRpcClient rpcClient,
+    public RaftNode(RaftState raftState, RaftProperties raftProperties, RaftTransport rpcClient,
                     ElectionTimer electionTimer, StateMachine<?> stateMachine) {
         this.raftState = raftState;
         this.raftProperties = raftProperties;
@@ -640,7 +640,7 @@ public class RaftNode {
         }
 
         // Сетевые вызовы — вне nodeLock. Один лог на раунд выборов (как для heartbeats),
-        // а не на каждый адресат; детали по пирам остаются в RaftRpcClient на DEBUG.
+        // а не на каждый адресат; детали по пирам остаются в transport/delivery на DEBUG.
         log.info("RequestVote sent term={} peers={}", electionTerm, peers.size());
         for (String peer : peers) {
             RequestVoteRequest req = new RequestVoteRequest(electionTerm, raftProperties.getNodeId(),

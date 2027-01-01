@@ -5,7 +5,8 @@ import com.myraft.config.RaftProperties;
 import com.myraft.raft.fsm.kv.KvStateMachine;
 import com.myraft.raft.model.NodeRole;
 import com.myraft.raft.model.RaftState;
-import com.myraft.raft.rpc.RaftRpcClient;
+import com.myraft.raft.rpc.BoundedRaftTransport;
+import com.myraft.raft.rpc.HttpPeerRpc;
 import com.myraft.raft.storage.InMemoryRaftStorage;
 import com.myraft.raft.timer.ElectionTimer;
 import org.junit.jupiter.api.Test;
@@ -26,7 +27,7 @@ class RaftNodeElectionTest {
 
         RaftState state = new RaftState(new InMemoryRaftStorage());
         ElectionTimer timer = new ElectionTimer(props);
-        RaftRpcClient rpcClient = new RaftRpcClient(new RestTemplate(), new ClusterProperties());
+        BoundedRaftTransport rpcClient = new BoundedRaftTransport(new HttpPeerRpc(new RestTemplate()), new ClusterProperties());
         RaftNode node = new RaftNode(state, props, rpcClient, timer, new KvStateMachine());
 
         node.init();

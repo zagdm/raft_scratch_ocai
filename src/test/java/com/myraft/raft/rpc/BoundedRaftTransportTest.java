@@ -5,10 +5,8 @@ import com.myraft.raft.rpc.dto.AppendEntriesRequest;
 import com.myraft.raft.rpc.dto.AppendEntriesResponse;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.web.client.RestTemplate;
 
-import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -26,10 +24,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * (чтобы election timer сбрасывался во время передачи крупного батча, но без
  * неограниченного накопления запросов на мёртвом пире).
  */
-class RaftRpcClientTest {
+class BoundedRaftTransportTest {
 
-    private static RaftRpcClient newClient() {
-        return new RaftRpcClient(new RestTemplate(), new ClusterProperties());
+    private static BoundedRaftTransport newClient() {
+        return new BoundedRaftTransport(new HttpPeerRpc(new RestTemplate()), new ClusterProperties());
     }
 
     private static AppendEntriesRequest empty(int term) {
@@ -63,7 +61,7 @@ class RaftRpcClientTest {
         });
         server.start();
         String peer = "http://127.0.0.1:" + server.getAddress().getPort();
-        RaftRpcClient client = newClient();
+        BoundedRaftTransport client = newClient();
         try {
             var first = client.appendEntries(peer, nonEmpty(1));
             // Дождаться, что первый непустой реально ушёл в сеть.
@@ -103,7 +101,7 @@ class RaftRpcClientTest {
         });
         server.start();
         String peer = "http://127.0.0.1:" + server.getAddress().getPort();
-        RaftRpcClient client = newClient();
+        BoundedRaftTransport client = newClient();
         try {
             for (int i = 0; i < 20; i++) {
                 AppendEntriesResponse resp = client.appendEntries(peer, empty(1)).get(2, TimeUnit.SECONDS);

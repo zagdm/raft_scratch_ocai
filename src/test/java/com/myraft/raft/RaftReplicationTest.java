@@ -13,7 +13,8 @@ import com.myraft.raft.model.NodeRole;
 import com.myraft.raft.model.RaftLog;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.UserCommand;
-import com.myraft.raft.rpc.RaftRpcClient;
+import com.myraft.raft.rpc.BoundedRaftTransport;
+import com.myraft.raft.rpc.PeerRpc;
 import com.myraft.raft.rpc.RaftRpcService;
 import com.myraft.raft.rpc.dto.AppendEntriesRequest;
 import com.myraft.raft.rpc.dto.AppendEntriesResponse;
@@ -23,7 +24,6 @@ import com.myraft.raft.storage.InMemoryRaftStorage;
 import com.myraft.raft.storage.RaftStorage;
 import com.myraft.raft.timer.ElectionTimer;
 import org.junit.jupiter.api.Test;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -96,14 +96,14 @@ class RaftReplicationTest {
             }
 
             assertTrue(sameLog(leader, follower), "follower must catch up over several batches");
-            assertFalse(leader.client.appendBatchSizes.isEmpty(), "batches must be recorded");
-            assertTrue(leader.client.appendBatchSizes.stream().allMatch(size -> size <= 2),
+            assertFalse(leader.peerRpc.appendBatchSizes.isEmpty(), "batches must be recorded");
+            assertTrue(leader.peerRpc.appendBatchSizes.stream().allMatch(size -> size <= 2),
                     "each AppendEntries must carry at most the configured batch size: "
-                            + leader.client.appendBatchSizes);
-            long nonEmptyBatches = leader.client.appendBatchSizes.stream().filter(size -> size > 0).count();
+                            + leader.peerRpc.appendBatchSizes);
+            long nonEmptyBatches = leader.peerRpc.appendBatchSizes.stream().filter(size -> size > 0).count();
             assertTrue(nonEmptyBatches >= 3,
                     "catching up 6 entries with limit 2 must take at least 3 batches: "
-                            + leader.client.appendBatchSizes);
+                            + leader.peerRpc.appendBatchSizes);
         }
     }
 
@@ -164,13 +164,13 @@ class RaftReplicationTest {
 
             // Второй узел физически держит старую запись, но лидер не знает об этом
             // до успешного ответа: коммит старого терма запрещён.
-            n1.client.block(n2.id);
+            n1.peerRpc.block(n2.id);
             n1.fireElection();
             assertEquals(NodeRole.LEADER, n1.state.getRole());
             assertEquals(2, n1.log().entryAt(2).term());
             assertEquals(0, n1.state.getCommitIndex(), "must not commit an old-term entry directly");
 
-            n1.client.unblock(n2.id);
+            n1.peerRpc.unblock(n2.id);
             n1.replicate();
             await(() -> n1.state.getCommitIndex() == 2, "NoOp of current term must commit index 2");
             n1.replicate(); // следующий раунд несёт leaderCommit=2
@@ -200,8 +200,8 @@ class RaftReplicationTest {
                     "followers must apply the user entry");
 
             // Старый лидер больше не рассылает heartbeat, но продолжает принимать RPC.
-            n1.client.block(n2.id);
-            n1.client.block(n3.id);
+            n1.peerRpc.block(n2.id);
+            n1.peerRpc.block(n3.id);
             n2.fireElection();
             assertEquals(NodeRole.LEADER, n2.state.getRole());
             assertEquals(n2.state.getCurrentTerm(), n1.state.getCurrentTerm(),
@@ -444,12 +444,13 @@ class RaftReplicationTest {
 
             RaftState state = new RaftState(storages.get(id));
             ManualTimer timer = new ManualTimer(props);
-            RoutingClient client = new RoutingClient(nodes, peers, offline);
+            RoutingPeerRpc peerRpc = new RoutingPeerRpc(nodes, offline);
+            BoundedRaftTransport client = new BoundedRaftTransport(peerRpc, peers);
             RecordingStateMachine sm = new RecordingStateMachine();
             RaftNode node = new RaftNode(state, props, client, timer, sm);
             RaftRpcService service = new RaftRpcService(node, state, props);
 
-            return new Node(id, state, node, service, timer, client, sm);
+            return new Node(id, state, node, service, timer, client, peerRpc, sm);
         }
 
         private Node node(String id) {
@@ -491,17 +492,19 @@ class RaftReplicationTest {
         private RaftNode node;
         private RaftRpcService service;
         private ManualTimer timer;
-        private RoutingClient client;
+        private BoundedRaftTransport client;
+        private RoutingPeerRpc peerRpc;
         private RecordingStateMachine sm;
 
         private Node(String id, RaftState state, RaftNode node, RaftRpcService service,
-                     ManualTimer timer, RoutingClient client, RecordingStateMachine sm) {
+                     ManualTimer timer, BoundedRaftTransport client, RoutingPeerRpc peerRpc, RecordingStateMachine sm) {
             this.id = id;
             this.state = state;
             this.node = node;
             this.service = service;
             this.timer = timer;
             this.client = client;
+            this.peerRpc = peerRpc;
             this.sm = sm;
         }
 
@@ -557,15 +560,14 @@ class RaftReplicationTest {
         }
     }
 
-    /** Маршрутизация RPC по nodeId с возможностью simulated offline. */
-    private static final class RoutingClient extends RaftRpcClient {
+    /** Маршрутизация RPC по nodeId с возможностью simulated offline/block/delay. */
+    private static final class RoutingPeerRpc implements PeerRpc {
         private final Map<String, Node> nodes;
         private final Set<String> offline;
         private final Set<String> blocked = ConcurrentHashMap.newKeySet();
         private final List<Integer> appendBatchSizes = new CopyOnWriteArrayList<>();
 
-        private RoutingClient(Map<String, Node> nodes, ClusterProperties peers, Set<String> offline) {
-            super(new RestTemplate(), peers);
+        private RoutingPeerRpc(Map<String, Node> nodes, Set<String> offline) {
             this.nodes = nodes;
             this.offline = offline;
         }

@@ -5,7 +5,7 @@ import com.myraft.config.RaftProperties;
 import com.myraft.raft.model.NodeRole;
 import com.myraft.raft.model.RaftState;
 import com.myraft.raft.model.RaftState.RaftStateSnapshot;
-import com.myraft.raft.rpc.RaftRpcClient;
+import com.myraft.raft.rpc.RaftTransport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -19,9 +19,9 @@ public class StatusController {
     private static final Logger log = LoggerFactory.getLogger(StatusController.class);
     private final RaftState raftState;
     private final RaftProperties raftProperties;
-    private final RaftRpcClient rpcClient;
+    private final RaftTransport rpcClient;
 
-    public StatusController(RaftState raftState, RaftProperties raftProperties, RaftRpcClient rpcClient) {
+    public StatusController(RaftState raftState, RaftProperties raftProperties, RaftTransport rpcClient) {
         this.raftState = raftState;
         this.raftProperties = raftProperties;
         this.rpcClient = rpcClient;
